@@ -170,8 +170,8 @@ export class Menu {
         duration: 80,
         yoyo: true,
         ease: 'Quad.easeOut',
-        onComplete: () => this.activateButton(def.id),
       });
+      this.activateButton(def.id);
     });
 
     return btnObj;
