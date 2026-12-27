@@ -13,8 +13,8 @@
 
 ## Live Playable Link
 
-- **Deployed Game:** *(Add your live GitHub Pages / Vercel / Netlify URL here before final submission)*
-- **GitHub Repository:** *(Add your public GitHub repository URL here)*
+- **Deployed Game:** https://mr-inamdar.github.io/the-last-night/
+- **GitHub Repository:** https://github.com/mr-inamdar/the-last-night
 
 ---
 
@@ -164,8 +164,8 @@ the-last-light/
 ### Local Development
 ```bash
 # 1. Clone the repository
-git clone <your-public-repo-url>
-cd the-last-light
+git clone https://github.com/mr-inamdar/the-last-night.git
+cd the-last-night
 
 # 2. Install dependencies
 npm install
