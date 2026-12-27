@@ -250,13 +250,18 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.stormTimer = Math.max(0, this.stormTimer - deltaMs);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - deltaMs);
 
-    // 1. Follow target near Santa's left flank
-    const goalX = santa.x + this.followOffsetX;
-    const goalY = santa.y + this.followOffsetY;
-    const distToSanta = Phaser.Math.Distance.Between(this.x, this.y, santa.x, santa.y);
+    // 1. In final Dragon phase, Oggy locks onto the Dragon while Santa delivers gifts
+    const finalDragon = santa.giftDeliveryOnly
+      ? enemies.find((e) => e && e.active && !e.isDead && e.bossId === 'frozen_sky_dragon')
+      : null;
 
-    // Catch-up blink if ever too far behind obstacles
-    if (distToSanta > this.maxCatchupDistance) {
+    const anchor = finalDragon || santa;
+    const goalX = finalDragon ? finalDragon.x - 120 : santa.x + this.followOffsetX;
+    const goalY = finalDragon ? finalDragon.y + 42 : santa.y + this.followOffsetY;
+    const distToAnchor = Phaser.Math.Distance.Between(this.x, this.y, anchor.x, anchor.y);
+
+    // Catch-up blink only when following Santa (never pull Oggy away from final Dragon)
+    if (!finalDragon && distToAnchor > this.maxCatchupDistance) {
       this.setPosition(goalX, goalY);
       this.setVelocity(0, 0);
       this.spawnPoof();
@@ -274,11 +279,11 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
       desiredVx = (dx / distGoal) * this.maxSpeed * speedFactor;
       desiredVy = (dy / distGoal) * this.maxSpeed * speedFactor;
 
-      // Soft repulsion so Oggy never crowds directly on top of Santa
-      if (distToSanta < 56 && distToSanta > 0.1) {
-        const push = ((56 - distToSanta) / 56) * 140;
-        desiredVx += ((this.x - santa.x) / distToSanta) * push;
-        desiredVy += ((this.y - santa.y) / distToSanta) * push;
+      // Soft repulsion so Oggy never crowds directly on top of anchor
+      if (distToAnchor < 56 && distToAnchor > 0.1) {
+        const push = ((56 - distToAnchor) / 56) * 140;
+        desiredVx += ((this.x - anchor.x) / distToAnchor) * push;
+        desiredVy += ((this.y - anchor.y) / distToAnchor) * push;
       }
     }
 

@@ -88,7 +88,13 @@ export class BossManager {
     this.scene.cameras.main.shake(300, 0.01);
 
     this.notifyBossHealth(boss);
-    this.showToast(`${boss.bossName} has awakened!`);
+    if (boss.bossId === 'frozen_sky_dragon') {
+      if (this.companions) this.companions.restoreAtCheckpoint();
+      if (this.santa) this.santa.giftDeliveryOnly = true;
+      this.showToast('FINAL PHASE: Oggy & Jack fight the Dragon! Santa: Deliver gifts to houses [E]!');
+    } else {
+      this.showToast(`${boss.bossName} has awakened!`);
+    }
     audioManager.playHeroEntryAndCombat(true);
   }
 
@@ -97,6 +103,7 @@ export class BossManager {
     this.combat.unregisterEnemy(boss);
     this.activeBoss = null;
     audioManager.stopBossCombatMusic();
+    if (this.santa) this.santa.giftDeliveryOnly = false;
 
     // Reward checkpoint: restore Santa +1♥ and bring Oggy & Jack back at full 100 HP
     if (this.santa) this.santa.heal(1);

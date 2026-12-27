@@ -267,11 +267,14 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
     this.boostTimer = Math.max(0, this.boostTimer - deltaMs);
     this.boostActiveMs = Math.max(0, this.boostActiveMs - deltaMs);
 
+    const finalDragon = santa.giftDeliveryOnly
+      ? enemies.find((e) => e && e.active && !e.isDead && e.bossId === 'frozen_sky_dragon')
+      : null;
     const distToSanta = Phaser.Math.Distance.Between(this.x, this.y, santa.x, santa.y);
-    const target = this.findNearestEnemy(enemies);
+    const target = finalDragon || this.findNearestEnemy(enemies);
 
-    // Catch-up blink if ever stranded behind geometry
-    if (distToSanta > this.maxCatchupDistance) {
+    // Catch-up blink only when escorting Santa (stay in arena during final Dragon fight)
+    if (!finalDragon && distToSanta > this.maxCatchupDistance) {
       this.setPosition(santa.x + 92, santa.y + 36);
       this.setVelocity(0, 0);
       this.spawnPoof();
@@ -283,10 +286,14 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
       this.boostActiveMs = 1100;
     }
 
-    // Drive orbit around arena/enemy when fighting; otherwise flank Santa smoothly
+    // Drive orbit around Dragon in final phase, or around Santa/enemy otherwise
     let goalX;
     let goalY;
-    if (target) {
+    if (finalDragon) {
+      this.orbitAngle += dt * (this.boostActiveMs > 0 ? 1.9 : 1.35);
+      goalX = finalDragon.x + Math.cos(this.orbitAngle) * 155;
+      goalY = finalDragon.y + Math.sin(this.orbitAngle) * 125;
+    } else if (target) {
       this.orbitAngle += dt * (this.boostActiveMs > 0 ? 1.8 : 1.15);
       goalX = santa.x + Math.cos(this.orbitAngle) * 145;
       goalY = santa.y + Math.sin(this.orbitAngle) * 120;

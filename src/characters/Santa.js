@@ -353,6 +353,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     // Charged snowball cooldown
     this.chargedCooldownMs = 2600;
     this.chargedTimer = 0;
+    this.giftDeliveryOnly = false;
 
     // Subtle aiming indicator orbiting Santa toward the mouse cursor.
     this.aimIndicator = scene.add.graphics().setDepth(21);
@@ -529,6 +530,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
 
   drawAimIndicator() {
     this.aimIndicator.clear();
+    if (this.giftDeliveryOnly) return;
     const dist = 36;
     const ax = this.x + Math.cos(this.facingAngle) * dist;
     const ay = this.y + 4 + Math.sin(this.facingAngle) * dist;
@@ -542,7 +544,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   }
 
   tryAttack() {
-    if (this.attackTimer > 0 || this.isDefeated) return false;
+    if (this.giftDeliveryOnly || this.attackTimer > 0 || this.isDefeated) return false;
     this.attackTimer = this.attackCooldownMs;
 
     this.fireSnowball(this.facingAngle, 560, 1);
@@ -562,7 +564,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   }
 
   tryMagicalAbility() {
-    if (this.abilityTimer > 0 || this.isDefeated) return false;
+    if (this.giftDeliveryOnly || this.abilityTimer > 0 || this.isDefeated) return false;
     this.abilityTimer = this.abilityCooldownMs;
 
     // Starlight Nova: radial volley of 8 enchanted snowballs + expanding golden ring
@@ -589,7 +591,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   }
 
   tryChargedSnowball() {
-    if (this.chargedTimer > 0 || this.isDefeated) return false;
+    if (this.giftDeliveryOnly || this.chargedTimer > 0 || this.isDefeated) return false;
     this.chargedTimer = this.chargedCooldownMs;
 
     const chargeRing = this.scene.add

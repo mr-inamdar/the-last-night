@@ -315,7 +315,20 @@ export class GameScene extends Phaser.Scene {
   handleInteraction() {
     if (!this.currentInteractable) return;
     audioManager.playClick();
-    const message = this.currentInteractable.interact(this.santa);
+    let message = this.currentInteractable.interact(this.santa);
+
+    if (
+      this.santa?.giftDeliveryOnly &&
+      this.currentInteractable.kind === 'house' &&
+      this.currentInteractable.house &&
+      !this.currentInteractable.house.giftDelivered
+    ) {
+      this.currentInteractable.house.giftDelivered = true;
+      this.currentInteractable.house.setWarmth(1);
+      this.giftsCollected = Math.min(this.totalGifts, this.giftsCollected + 1);
+      if (this.giftText) this.giftText.setText(`GIFTS: ${this.giftsCollected}/${this.totalGifts}`);
+      message = `Gift delivered to ${this.currentInteractable.house.name}! Oggy & Jack are holding off the Dragon!`;
+    }
 
     // Mission checkpoint recovery for Oggy & Jack at Workshop/houses/tree
     if (
