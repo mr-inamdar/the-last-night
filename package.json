@@ -1,0 +1,18 @@
+{
+  "name": "the-last-light-rise-of-the-frozen-monsters",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "THE LAST LIGHT: RISE OF THE FROZEN MONSTERS — A Phaser 3 holiday action-adventure browser game.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "phaser": "^3.88.2"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}
