@@ -357,11 +357,14 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     // Subtle aiming indicator orbiting Santa toward the mouse cursor.
     this.aimIndicator = scene.add.graphics().setDepth(21);
 
-    // Warm golden magic lantern aura beneath Santa for 3D light-pool depth
+    // Warm golden magic lantern aura + directional angled shadow beneath Santa
     this.lightAura = scene.add
       .circle(x, y + 8, 46, 0xffe49e, 0.14)
       .setBlendMode(Phaser.BlendModes.ADD)
       .setDepth(9);
+    this.castShadow = scene.add
+      .ellipse(x + 12, y + 32, 36, 13, 0x020812, 0.34)
+      .setDepth(8.5);
 
     // Input bindings
     this.cursors = scene.input.keyboard.createCursorKeys();
@@ -410,6 +413,10 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     if (this.lightAura) {
       this.lightAura.setPosition(this.x, this.y + 8);
       this.lightAura.setScale(1 + Math.sin(time * 0.004) * 0.06);
+    }
+    if (this.castShadow) {
+      this.castShadow.setPosition(this.x + 12, this.y + 32);
+      this.castShadow.setDepth(this.depth - 0.6);
     }
 
     // Decrement timers

@@ -89,9 +89,9 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
       (this.height - bodySize * 2) / 2 + 8
     );
 
-    // Subtle ground contact shadow + additive 3D energy aura pool
+    // Directional angled ground shadow + additive 3D energy aura pool
     this.shadow = scene.add
-      .ellipse(config.x, config.y + 58, bodySize * 2.1, bodySize * 0.65, 0x020812, 0.48)
+      .ellipse(config.x + 18, config.y + 62, bodySize * 2.35, bodySize * 0.68, 0x020812, 0.48)
       .setDepth(18);
     this.lightAura = scene.add
       .ellipse(config.x, config.y + 46, bodySize * 2.6, bodySize * 1.15, this.accent, 0.14)
@@ -122,7 +122,7 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
     this.setScale(pulse, 2 - pulse);
     this.setDepth(10 + (this.y / 2200) * 28);
     if (this.shadow) {
-      this.shadow.setPosition(this.x + 6, this.y + 58);
+      this.shadow.setPosition(this.x + 18, this.y + 62);
       this.shadow.setDepth(this.depth - 0.5);
     }
     if (this.lightAura) {

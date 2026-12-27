@@ -229,6 +229,9 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
     this.shotCounter = 0;
     this.setDepth(19);
     this.setCollideWorldBounds(true);
+    this.castShadow = scene.add
+      .ellipse(x + 14, y + 24, 54, 15, 0x020812, 0.34)
+      .setDepth(18);
     this.body.setSize(42, 22);
     this.body.setOffset((FW - 42) / 2, FH - 26);
 
@@ -354,6 +357,10 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
 
     // Snow exhaust trail, subtle 3D tilt & vehicle riding audio while moving
     this.setDepth(10 + (this.y / 2200) * 28);
+    if (this.castShadow) {
+      this.castShadow.setPosition(this.x + 14, this.y + 24);
+      this.castShadow.setDepth(this.depth - 0.6);
+    }
     const speed = Math.hypot(this.body.velocity.x, this.body.velocity.y);
     const tiltTarget = Phaser.Math.Clamp((this.body.velocity.y / 380) * 0.08 * (this.flipX ? -1 : 1), -0.09, 0.09);
     this.setRotation(Phaser.Math.Linear(this.rotation, tiltTarget, 0.18));

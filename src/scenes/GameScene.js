@@ -158,9 +158,10 @@ export class GameScene extends Phaser.Scene {
       }
     );
 
-    // Smooth camera follow clamped cleanly inside world boundaries
+    // Smooth 2.5D angled camera follow clamped cleanly inside world boundaries
     this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    this.cameras.main.startFollow(this.santa, true, 0.08, 0.08);
+    this.cameras.main.setZoom(1.1);
+    this.cameras.main.startFollow(this.santa, true, 0.08, 0.08, 0, 18);
     if (this.renderer?.type === Phaser.WEBGL && this.cameras.main.postFX) {
       this.cameras.main.postFX.addBloom(0xd8f3ff, 1, 1, 0.22, 1.14);
     }
@@ -382,13 +383,15 @@ export class GameScene extends Phaser.Scene {
   }
 
   createFrozenAtmosphere() {
-    // Cool midnight-blue frost vignette along viewport edges so the village feels dark & frozen.
+    // Cool midnight-blue frost vignette covering expanded viewports cleanly.
     const vig = this.add.graphics().setScrollFactor(0).setDepth(58);
-    vig.fillStyle(0x030c1d, 0.16);
-    vig.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    vig.fillStyle(0x030c1d, 0.14);
+    vig.fillRect(-400, -400, 3200, 3200);
 
-    vig.lineStyle(46, 0x030a18, 0.36);
-    vig.strokeRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    const vw = Math.max(GAME_WIDTH, this.scale.width || GAME_WIDTH);
+    const vh = Math.max(GAME_HEIGHT, this.scale.height || GAME_HEIGHT);
+    vig.lineStyle(46, 0x030a18, 0.34);
+    vig.strokeRect(0, 0, vw, vh);
     this.frozenAtmosphere = vig;
   }
 

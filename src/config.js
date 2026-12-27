@@ -93,18 +93,10 @@ export function createGameConfig(scenes) {
     height: GAME_HEIGHT,
     backgroundColor: COLORS.bgDeep,
     scale: {
-      mode: Phaser.Scale.FIT,
+      mode: Phaser.Scale.EXPAND,
       autoCenter: Phaser.Scale.CENTER_BOTH,
       width: GAME_WIDTH,
       height: GAME_HEIGHT,
-      min: {
-        width: 320,
-        height: 180,
-      },
-      max: {
-        width: 2560,
-        height: 1440,
-      },
     },
     physics: {
       default: 'arcade',

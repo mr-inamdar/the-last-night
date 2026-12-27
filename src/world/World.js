@@ -329,7 +329,9 @@ export class World {
     const { x, y } = this.centralTreePos;
     const g = this.scene.add.graphics().setDepth(14);
 
-    // Base shadow & snowy pedestal ring
+    // Directional angled 2.5D cast shadow + base contact shadow
+    g.fillStyle(0x020916, 0.34);
+    g.fillEllipse(x + 42, y + 74, 190, 56);
     g.fillStyle(0x020916, 0.52);
     g.fillEllipse(x, y + 66, 174, 52);
     g.fillStyle(0x1b3a5c, 1);
@@ -424,6 +426,9 @@ export class World {
     g.setPosition(x, y);
     g.setScale(scale);
 
+    // Directional angled cast shadow + contact shadow
+    g.fillStyle(0x020916, 0.3);
+    g.fillEllipse(18, 32, 68, 22);
     g.fillStyle(0x020916, 0.44);
     g.fillEllipse(0, 26, 62, 22);
 

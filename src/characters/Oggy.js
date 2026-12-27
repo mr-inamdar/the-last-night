@@ -210,6 +210,9 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.projectileManager = projectileManager;
     this.setDepth(19);
     this.setCollideWorldBounds(true);
+    this.castShadow = scene.add
+      .ellipse(x + 10, y + 24, 28, 10, 0x020812, 0.32)
+      .setDepth(18);
     this.body.setSize(24, 16);
     this.body.setOffset((FW - 24) / 2, FH - 20);
 
@@ -239,6 +242,10 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
 
     const dt = Math.min(deltaMs / 1000, 0.05);
     this.setDepth(10 + (this.y / 2200) * 28);
+    if (this.castShadow) {
+      this.castShadow.setPosition(this.x + 10, this.y + 24);
+      this.castShadow.setDepth(this.depth - 0.6);
+    }
     this.attackTimer = Math.max(0, this.attackTimer - deltaMs);
     this.stormTimer = Math.max(0, this.stormTimer - deltaMs);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - deltaMs);

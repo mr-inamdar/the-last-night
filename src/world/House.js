@@ -41,8 +41,18 @@ export class House {
       return;
     }
 
-    // Soft ground shadow
-    g.fillStyle(0x020b18, 0.48);
+    // Directional angled 2.5D cast shadow (light from upper-left)
+    g.fillStyle(0x020b18, 0.34);
+    g.beginPath();
+    g.moveTo(left + this.width * 0.15, top + this.height - 6);
+    g.lineTo(left + this.width + 8, top + this.height - 16);
+    g.lineTo(left + this.width + 38, top + this.height + 24);
+    g.lineTo(left + 26, top + this.height + 24);
+    g.closePath();
+    g.fillPath();
+
+    // Soft ground contact shadow
+    g.fillStyle(0x020b18, 0.5);
     g.fillRoundedRect(left - 10, top + this.height - 26, this.width + 20, 42, 14);
 
     // Timber / stone walls
@@ -138,7 +148,17 @@ export class House {
   }
 
   drawCastle(g, left, top) {
-    // Imposing icy shadow
+    // Directional angled 2.5D cast shadow
+    g.fillStyle(0x020814, 0.38);
+    g.beginPath();
+    g.moveTo(left + 28, top + this.height - 8);
+    g.lineTo(left + this.width + 12, top + this.height - 20);
+    g.lineTo(left + this.width + 52, top + this.height + 34);
+    g.lineTo(left + 44, top + this.height + 34);
+    g.closePath();
+    g.fillPath();
+
+    // Imposing icy contact shadow
     g.fillStyle(0x020814, 0.56);
     g.fillRoundedRect(left - 18, top + this.height - 32, this.width + 36, 56, 18);
 
