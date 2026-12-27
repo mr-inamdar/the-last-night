@@ -188,14 +188,11 @@ npm run preview
 
 ## 7. Screenshots & Gameplay Showcase
 
-*Capture and place screenshots of the live game in `docs/screenshots/` before final submission:*
-
 | Screen | Preview |
 | :--- | :--- |
-| **Main Menu (Aurora & Village)** | *Add screenshot* |
-| **Opening Cinematic (`IntroScene`)** | *Add screenshot* |
-| **Boss Battle & Companions (`GameScene`)** | *Add screenshot* |
-| **Final Sleigh Restoration (`FinalScene`)** | *Add screenshot* |
+| **Main Menu (Aurora & Village)** | ![Main Menu](./docs/screenshots/menu.jpg) |
+| **Opening Cinematic (`IntroScene`)** | ![Opening Cinematic - Frost Beast Evolution](./docs/screenshots/intro-cinematic.jpg) |
+| **Boss Battle & Companions (`GameScene`)** | ![Boss Battle - Frost Beast Arena](./docs/screenshots/boss-battle.jpg) |
 
 ---
 
