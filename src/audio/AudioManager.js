@@ -834,6 +834,28 @@ class AudioManager {
       osc.stop(start + 0.32);
     });
   }
+
+  playPowerUpSfx() {
+    if (!this.settings.sfxEnabled) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
+      const start = now + idx * 0.05;
+      const osc = ctx.createOscillator();
+      const env = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      env.gain.setValueAtTime(0.0001, start);
+      env.gain.exponentialRampToValueAtTime(0.22, start + 0.018);
+      env.gain.exponentialRampToValueAtTime(0.0001, start + 0.38);
+      osc.connect(env);
+      env.connect(this.sfxGain);
+      osc.start(start);
+      osc.stop(start + 0.42);
+    });
+  }
 }
 
 export const audioManager = new AudioManager();

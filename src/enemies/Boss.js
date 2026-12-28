@@ -78,9 +78,9 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
     this.statusLabel = '';
     this.attackIndex = 0;
     this.busyUntil = 0;
-
-    this.setDepth(23);
-    this.setCollideWorldBounds(true);
+    this.z = config.baseZ ?? 0;
+    this.baseZ = config.baseZ ?? 0;
+    this.warningShapes = [];
 
     const bodySize = config.bodyRadius ?? 52;
     this.body.setCircle(
@@ -88,18 +88,52 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
       (this.width - bodySize * 2) / 2,
       (this.height - bodySize * 2) / 2 + 8
     );
+    this.setCollideWorldBounds(true);
 
-    // Directional angled ground shadow + additive 3D energy aura pool
-    this.shadow = scene.add
-      .ellipse(config.x + 18, config.y + 62, bodySize * 2.35, bodySize * 0.68, 0x020812, 0.48)
-      .setDepth(18);
-    this.lightAura = scene.add
-      .ellipse(config.x, config.y + 46, bodySize * 2.6, bodySize * 1.15, this.accent, 0.14)
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(17.5);
+    this.billboardRenderer = scene.billboardRenderer ?? null;
+    this.groundPlane = scene.groundPlane ?? null;
+    this.rearCamera = scene.rearCamera ?? null;
+    this.proxy = null;
+    this.proxyHalo = null;
+    this.billboardEntry = null;
+    this.shadow = null;
+    this.lightAura = null;
 
-    if (scene.renderer?.type === Phaser.WEBGL && this.postFX) {
-      this.postFX.addGlow(this.accent, 2.4, 0, false, 0.1, 8);
+    if (this.billboardRenderer) {
+      // Simulation sprite stays invisible; BillboardRenderer draws the depth-sorted 2.5D boss
+      // with soft additive energy halo instead of expensive per-sprite WebGL postFX.addGlow()!
+      this.setVisible(false);
+      this.proxy = scene.add.image(0, 0, config.textureKey).setOrigin(0.5, 0.88);
+      const shadow = scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      this.proxyHalo = scene.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(this.accent)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.billboardEntry = this.billboardRenderer.register({
+        sprite: this.proxy,
+        shadow,
+        halo: this.proxyHalo,
+        getPos: () => ({ x: this.x, y: this.y, z: this.z, sortY: this.y }),
+        baseScale: config.worldScale ?? 1.18,
+        shadowScaleX: (bodySize / 26) * 0.96,
+        shadowScaleY: (bodySize / 26) * 0.56,
+        shadowAlpha: 0.58,
+        haloScale: (bodySize / 26) * 1.45,
+        haloAlpha: 0.36,
+        haloOffsetY: -64,
+        fogFactor: 0.38,
+        screenMargin: 380,
+        isActive: () => this.active,
+      });
+    } else {
+      this.setDepth(23);
+      this.shadow = scene.add
+        .ellipse(config.x + 18, config.y + 62, bodySize * 2.35, bodySize * 0.68, 0x020812, 0.48)
+        .setDepth(18);
+      this.lightAura = scene.add
+        .ellipse(config.x, config.y + 46, bodySize * 2.6, bodySize * 1.15, this.accent, 0.14)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(17.5);
     }
   }
 
@@ -117,18 +151,64 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
     this.stateTimer = Math.max(0, this.stateTimer - deltaMs);
     this.damagedFlashTimer = Math.max(0, this.damagedFlashTimer - deltaMs);
 
-    // Keep contact shadow & light pool synced beneath boss + 2.5D Y-sorted depth + subtle breathing
-    const pulse = 1 + Math.sin(time * 0.0045) * 0.025;
-    this.setScale(pulse, 2 - pulse);
-    this.setDepth(10 + (this.y / 2200) * 28);
-    if (this.shadow) {
-      this.shadow.setPosition(this.x + 18, this.y + 62);
-      this.shadow.setDepth(this.depth - 0.5);
+    // Subtle breathing squash-and-stretch + 2.5D shadow/halo sync
+    const pulse = 1 + Math.sin(time * 0.0045) * 0.03;
+    if (this.proxy && this.billboardEntry) {
+      const ws = this.billboardEntry._worldScale ?? this.billboardEntry.baseScale;
+      if (!this.billboardEntry._worldScale) this.billboardEntry._worldScale = ws;
+      this.billboardEntry.baseScaleX = ws * pulse;
+      this.billboardEntry.baseScaleY = ws * (2 - pulse);
+      this.billboardEntry.haloAlpha = this.isInvulnerable ? 0.62 : 0.34 + Math.sin(time * 0.006) * 0.08;
+      this.proxy.setFlipX(Boolean(santa && santa.active && santa.x < this.x));
+    } else {
+      this.setScale(pulse, 2 - pulse);
+      this.setDepth(10 + (this.y / 2200) * 28);
+      if (this.shadow) {
+        this.shadow.setPosition(this.x + 18, this.y + 62);
+        this.shadow.setDepth(this.depth - 0.5);
+      }
+      if (this.lightAura) {
+        this.lightAura.setPosition(this.x, this.y + 46);
+        this.lightAura.setScale(1 + Math.sin(time * 0.005) * 0.08);
+        this.lightAura.setDepth(this.depth - 0.7);
+      }
     }
-    if (this.lightAura) {
-      this.lightAura.setPosition(this.x, this.y + 46);
-      this.lightAura.setScale(1 + Math.sin(time * 0.005) * 0.08);
-      this.lightAura.setDepth(this.depth - 0.7);
+
+    // Update active ground-plane telegraphed warnings
+    if (this.warningShapes.length > 0 && this.groundPlane && this.rearCamera) {
+      for (let i = this.warningShapes.length - 1; i >= 0; i -= 1) {
+        const ws = this.warningShapes[i];
+        ws.elapsed += deltaMs;
+        if (ws.elapsed >= ws.durationMs) {
+          this.warningShapes.splice(i, 1);
+          continue;
+        }
+        const prog = ws.elapsed / ws.durationMs;
+        if (ws.kind === 'ring') {
+          this.groundPlane.drawGroundRing(
+            this.rearCamera,
+            ws.x,
+            ws.y,
+            Phaser.Math.Linear(ws.radius * 0.3, ws.radius, prog),
+            3.5,
+            ws.color,
+            0.9,
+            0.14 + prog * 0.24
+          );
+        } else if (ws.kind === 'line') {
+          this.groundPlane.drawGroundBeam(
+            this.rearCamera,
+            ws.x1,
+            ws.y1,
+            ws.x2,
+            ws.y2,
+            ws.width,
+            ws.color,
+            0.22 + prog * 0.2,
+            0.9
+          );
+        }
+      }
     }
 
     // Clamp softly inside arena radius so boss never drifts out into village houses
@@ -248,6 +328,10 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
 
   showWarningRing(x, y, radius, durationMs = 520, color = 0xff5a68) {
     const scaledMs = Math.round(durationMs * (this.telegraphMult ?? 1));
+    if (this.groundPlane && this.rearCamera) {
+      this.warningShapes.push({ kind: 'ring', x, y, radius, durationMs: scaledMs, elapsed: 0, color });
+      return null;
+    }
     const ring = this.scene.add.circle(x, y, Math.max(14, radius * 0.3), color, 0.14).setDepth(7);
     ring.setStrokeStyle(3, color, 0.92);
     this.scene.tweens.add({
@@ -263,6 +347,10 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
 
   showWarningLine(x1, y1, x2, y2, width = 34, durationMs = 550, color = 0xff5a68) {
     const scaledMs = Math.round(durationMs * (this.telegraphMult ?? 1));
+    if (this.groundPlane && this.rearCamera) {
+      this.warningShapes.push({ kind: 'line', x1, y1, x2, y2, width, durationMs: scaledMs, elapsed: 0, color });
+      return null;
+    }
     const g = this.scene.add.graphics().setDepth(7);
     g.lineStyle(width, color, 0.28);
     g.lineBetween(x1, y1, x2, y2);
@@ -285,9 +373,13 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
 
     // Crisp hit flash
     this.setTint(0xffffff);
+    if (this.billboardEntry) this.billboardEntry.baseTint = 0xfff3d0;
     this.damagedFlashTimer = 110;
     this.scene.time.delayedCall(100, () => {
-      if (this.active && !this.isDead) this.clearTint();
+      if (this.active && !this.isDead) {
+        this.clearTint();
+        if (this.billboardEntry) this.billboardEntry.baseTint = 0xffffff;
+      }
     });
 
     // Brief damaged stagger only when not mid-special
@@ -315,7 +407,13 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
 
     // Dramatic defeat burst + shake + defeat sound + fade out
     audioManager.playBossDefeatSfx();
-    this.scene.cameras.main.shake(480, 0.012);
+    this.warningShapes = [];
+    if (this.rearCamera) {
+      this.rearCamera.addShake(0.014, 0.48);
+      this.rearCamera.pulseZoom(0.14, 0.35);
+    } else {
+      this.scene.cameras.main.shake(480, 0.012);
+    }
     for (let i = 0; i < 4; i += 1) {
       this.scene.time.delayedCall(i * 190, () => {
         if (!this.scene) return;
@@ -325,20 +423,45 @@ export class Boss extends Phaser.Physics.Arcade.Sprite {
       });
     }
 
+    const fadeTargets = this.billboardEntry
+      ? [this.billboardEntry]
+      : [this, this.shadow, this.lightAura].filter(Boolean);
     this.scene.tweens.add({
-      targets: [this, this.shadow, this.lightAura].filter(Boolean),
-      alpha: 0,
-      scale: 0.45,
+      targets: fadeTargets,
+      ...(this.billboardEntry ? { baseAlpha: 0, baseScaleX: 0.3, baseScaleY: 0.3 } : { alpha: 0, scale: 0.45 }),
       duration: 920,
       ease: 'Cubic.easeIn',
       onComplete: () => {
         if (this.manager) {
           this.manager.onBossDefeated(this);
         }
-        if (this.shadow) this.shadow.destroy();
-        if (this.lightAura) this.lightAura.destroy();
+        this.cleanupVisuals();
         this.destroy();
       },
     });
+  }
+
+  cleanupVisuals() {
+    if (this.billboardRenderer && this.billboardEntry) {
+      this.billboardRenderer.unregister(this.billboardEntry);
+      this.billboardEntry = null;
+    }
+    if (this.proxy) {
+      this.proxy.destroy();
+      this.proxy = null;
+    }
+    if (this.shadow) {
+      this.shadow.destroy();
+      this.shadow = null;
+    }
+    if (this.lightAura) {
+      this.lightAura.destroy();
+      this.lightAura = null;
+    }
+  }
+
+  destroy(fromScene) {
+    this.cleanupVisuals();
+    super.destroy(fromScene);
   }
 }

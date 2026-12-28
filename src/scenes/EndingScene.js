@@ -86,19 +86,19 @@ export class EndingScene extends Phaser.Scene {
 
     // Final celebration messages
     this.add
-      .text(GAME_WIDTH / 2, 192, 'HEROES WIN!', {
+      .text(GAME_WIDTH / 2, 192, 'OGGY SAVED CHRISTMAS!', {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '52px',
+        fontSize: '48px',
         fontStyle: 'bold',
         color: COLORS.goldLight,
-        letterSpacing: 5,
+        letterSpacing: 4,
         stroke: '#061a34',
         strokeThickness: 7,
       })
       .setOrigin(0.5);
 
     this.add
-      .text(GAME_WIDTH / 2, 248, 'THE LAST LIGHT HAS BEEN RESTORED!', {
+      .text(GAME_WIDTH / 2, 248, 'THE END', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '23px',
         fontStyle: 'bold',

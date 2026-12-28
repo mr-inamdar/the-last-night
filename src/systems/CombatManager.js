@@ -141,14 +141,25 @@ export class CombatManager {
   }
 
   getActiveEnemies() {
-    return this.enemies.filter((e) => e && e.active && !e.isDead);
+    const list = this.enemies.filter((e) => e && e.active && !e.isDead);
+    // Prioritize real bosses over respawning plaza practice crystals so companions never waste fire.
+    const realBosses = list.filter((e) => Boolean(e.bossId));
+    return realBosses.length > 0 ? realBosses : list;
   }
 
-  spawnDamageNumber(x, y, label, color = '#ffffff', isCrit = false) {
+  spawnDamageNumber(x, y, label, color = '#ffffff', isCrit = false, z = 68) {
+    let sx = x + Phaser.Math.Between(-10, 10);
+    let sy = y;
+    if (this.scene.rearCamera) {
+      const p = this.scene.rearCamera.worldToScreen(x + Phaser.Math.Between(-10, 10), y, z);
+      if (!p.visible) return;
+      sx = p.sx;
+      sy = p.sy;
+    }
     const txt = this.scene.add
-      .text(x + Phaser.Math.Between(-10, 10), y, label, {
+      .text(sx, sy, label, {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: isCrit ? '20px' : '15px',
+        fontSize: isCrit ? '21px' : '16px',
         fontStyle: 'bold',
         color,
         stroke: '#040e1d',
@@ -159,7 +170,7 @@ export class CombatManager {
 
     this.scene.tweens.add({
       targets: txt,
-      y: y - (isCrit ? 42 : 30),
+      y: sy - (isCrit ? 48 : 34),
       alpha: 0,
       scale: isCrit ? 1.25 : 1.0,
       duration: 620,

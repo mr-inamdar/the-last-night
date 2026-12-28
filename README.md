@@ -20,7 +20,7 @@
 
 ## 1. Project Overview & Objectives
 
-**The Last Light: Rise of the Frozen Monsters** is a 2D/2.5D action-adventure browser game built with **Phaser 3** and **Vite**. Set in a corrupted, ice-locked North Pole village on Christmas Eve, players control **Santa Claus** alongside two AI-controlled companions—**Oggy** and **Jack**—on a mission to defeat three mutated Frozen Monsters, purify the corrupted Christmas Stars, and bring colour, warmth, and gifts back to the world.
+**The Last Light: Rise of the Frozen Monsters** is a 2.5D action-adventure browser game built with **Phaser 3** and **Vite**. Set in a snowy North Pole village on Christmas Eve, players guide **Oggy**—backed by a third-person rear-follow 2.5D camera—on a mission to defeat the Frozen Monsters, purify the corrupted Christmas Stars, and bring colour, warmth, and Santa's gifts back to the world.
 
 ### Objectives
 - Deliver a **complete, immediately playable** festival-themed game in the browser with zero external runtime dependencies.
@@ -38,9 +38,12 @@ Christmas celebrates **light conquering darkness, generosity, togetherness, and 
 1. **The Corruption:** An abandoned North Pole laboratory leaks mutated cryogenic chemicals, transforming three ordinary creatures into the **Frost Beast**, **Ice Spinosaurus**, and **Frozen Sky Dragon**.
 2. **The Frozen World:** The Central Christmas Star dims, draining colour and warmth from the village cottages, frozen lake, and pines.
 3. **Original Mechanics:**
-   - **Progressive World Restoration:** Defeating each guardian and holding `E` at the Star Shrines visibly restores light and colour to the world, culminating in a golden wave across the village.
-   - **Shared-Pool AI Companions:** **Oggy** (agile frost-mage firing snow bolts & snowstorms) and **Jack** (driving an armored Christmas Snow-Cruiser with mounted cannon & turbo boost) fight alongside Santa while sharing a unified **100 HP** companion pool.
-   - **Dual-Outcome Narrative:** Includes both a triumphant **Final Sleigh Gift-Delivery Ending** (`FinalScene` → `EndingScene`) and an alternate **Monster Victory** outcome (`MonsterVictoryScene`) if Santa falls.
+   - **2.5D Third-Person Rear-Follow Camera (`src/render/RearCamera25D.js`):** Rotatable perspective camera trailing behind Oggy with 360° parallax mountain/aurora horizon (`HorizonBackdrop.js`), perspective ground-plane shader (`GroundPlane25D.js`), and camera-space depth sorting (`BillboardRenderer.js`).
+   - **PBR-Style Reflections, Volumetric Fog & Lighting (`src/render/Lighting25D.js`, `src/config.js`):** Half-resolution dynamic multiply lightmap, Fresnel ice/wet-road reflections, drifting depth fog, lamp light rays, and winter-night color grading.
+   - **Dynamic Weather & Pooled Particles (`src/systems/WeatherManager.js`, `src/systems/ParticleManager.js`):** Multi-layer snowfall, blowing road snow, chimney smoke, footprints/skating scuffs, and optional `SLEET RAIN` / `BLIZZARD` modes (`V` key).
+   - **XP & Ability Progression (`src/systems/ProgressionManager.js`):** Defeating roaming village monsters (`src/enemies/VillageMonsters.js`) and bosses awards XP, levels Oggy from Lv.1 to Lv.5, and unlocks faster cooldowns, wider range, and Ultimate Snowstorm.
+   - **Real-Time Enemy Minimap (`M` key):** Displays Oggy's blue marker & heading, red markers for living monsters/bosses, village landmarks, and a show/hide toggle.
+   - **Progressive World Restoration & Sleigh Finale:** Purifying the 3 Star Shrines and Central Tree triggers `FinalScene` → `EndingScene` (**"OGGY SAVED CHRISTMAS!"**), where Santa arrives in his sleigh after Oggy's victory to distribute gifts.
 
 ---
 
@@ -74,6 +77,9 @@ Christmas celebrates **light conquering darkness, generosity, togetherness, and 
 | **Charged Snowball** | `Q` | `Q` Button |
 | **Starlight Nova** | `SPACE` | `NOVA` Button |
 | **Interact / Restore Star** | `E` (press or hold) | `USE` Button |
+| **Toggle Camera (Oggy / Santa)** | `C` | — |
+| **Cycle Weather (`SNOW` / `BLIZZARD` / `SLEET RAIN`)** | `V` | — |
+| **Toggle Minimap** | `M` | `[M] HIDE` / `[M] MAP` |
 | **Pause / Menu** | `ESC` | On-screen Menu Button |
 | **Menu & Story Navigation** | `Arrow Keys` / `WASD` + `Enter` / `Space` | Tap / Click |
 

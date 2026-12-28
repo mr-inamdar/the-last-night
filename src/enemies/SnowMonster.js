@@ -38,8 +38,18 @@ export class SnowMonster extends Boss {
   onCustomTick(time, deltaMs) {
     if (this.shieldActiveMs > 0) {
       this.shieldActiveMs -= deltaMs;
+      if (this.groundPlane && this.rearCamera) {
+        this.groundPlane.drawGroundRing(this.rearCamera, this.x, this.y, 92, 4, 0x36ffaa, 0.78, 0.14);
+      }
       if (this.shieldSprite) {
-        this.shieldSprite.setPosition(this.x, this.y);
+        if (this.proxy && this.proxy.visible) {
+          this.shieldSprite.setVisible(true);
+          this.shieldSprite.setPosition(this.proxy.x, this.proxy.y - 54 * this.proxy.scaleY);
+          this.shieldSprite.setScale(this.proxy.scaleX * (1 + Math.sin(time * 0.009) * 0.05));
+          this.shieldSprite.setDepth(this.proxy.depth + 0.1);
+        } else {
+          this.shieldSprite.setPosition(this.x, this.y);
+        }
       }
       if (this.shieldActiveMs <= 0) {
         this.deactivateShield();
@@ -118,16 +128,15 @@ export class SnowMonster extends Boss {
 
     this.scene.time.delayedCall(620, () => {
       if (this.isDead || !this.active) return;
-      this.scene.cameras.main.shake(260, 0.01);
-      const wave = this.scene.add.circle(this.x, this.y, 24, 0x36ffaa, 0.16).setDepth(18);
-      wave.setStrokeStyle(5, 0xaef9ff, 0.92);
-      this.scene.tweens.add({
-        targets: wave,
-        radius,
-        alpha: 0,
-        duration: 380,
-        onComplete: () => wave.destroy(),
-      });
+      if (this.rearCamera) {
+        this.rearCamera.addShake(0.011, 0.26);
+        this.rearCamera.pulsePitch(0.02, 0.18);
+      } else {
+        this.scene.cameras.main.shake(260, 0.01);
+      }
+      if (this.scene.particles) {
+        this.scene.particles.spawnGroundWave(this.x, this.y, radius, 0x36ffaa, 420);
+      }
       this.manager.combat.resolveAreaImpact(this.x, this.y, 1, 20, radius);
       this.manager.projectiles.fireRadial('beast_ice_nail', this.x, this.y, 6, 0, { silent: true });
     });
@@ -145,15 +154,8 @@ export class SnowMonster extends Boss {
     this.statusLabel = 'ICE SHIELD';
 
     if (this.shieldSprite) this.shieldSprite.destroy();
-    this.shieldSprite = this.scene.add.circle(this.x, this.y, 78, 0x76e8ff, 0.22).setDepth(26);
-    this.shieldSprite.setStrokeStyle(4, 0x36ffaa, 0.95);
-    this.scene.tweens.add({
-      targets: this.shieldSprite,
-      scale: { from: 0.95, to: 1.07 },
-      duration: 500,
-      yoyo: true,
-      repeat: -1,
-    });
+    this.shieldSprite = this.scene.add.circle(0, 0, 74, 0x76e8ff, 0.18).setDepth(26).setVisible(false);
+    this.shieldSprite.setStrokeStyle(4, 0x36ffaa, 0.92);
 
     if (this.manager) {
       this.manager.notifyBossHealth(this);

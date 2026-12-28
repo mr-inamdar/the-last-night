@@ -6,6 +6,7 @@ import {
   GAME_WIDTH,
   SCENE_KEYS,
 } from '../config.js';
+import { buildAll25DTextures } from '../render/TextureAtlas.js';
 
 export class LoadingScene extends Phaser.Scene {
   constructor() {
@@ -95,9 +96,9 @@ export class LoadingScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     this.statusText = this.add
-      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 106, 'Preparing the North Pole...', {
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 124, 'Preparing the North Pole...', {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '16px',
+        fontSize: '15px',
         color: COLORS.iceLight,
       })
       .setOrigin(0.5);
@@ -211,5 +212,8 @@ export class LoadingScene extends Phaser.Scene {
       g.generateTexture('sparkle_gold', 24, 24);
       g.destroy();
     }
+
+    // Pre-bake shared 2.5D character sheets, props, shadows, glow halos & light stamps.
+    buildAll25DTextures(this);
   }
 }

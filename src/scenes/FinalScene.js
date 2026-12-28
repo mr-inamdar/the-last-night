@@ -382,8 +382,8 @@ export class FinalScene extends Phaser.Scene {
    */
   runBeat3CelebrationAndFarewell() {
     this.setNarration(
-      'FINALE III · HEROES OF WINTER',
-      'Santa celebrates with Oggy and Jack beneath the glowing lights—their courage saved Christmas!'
+      'FINALE III · HERO OF WINTER',
+      'Oggy celebrates beneath the glowing lights—his courage saved Christmas!'
     );
 
     const bg = this.add.graphics();
@@ -393,25 +393,18 @@ export class FinalScene extends Phaser.Scene {
     bg.fillEllipse(GAME_WIDTH / 2, 665, 1600, 240);
     this.stage.add(bg);
 
-    const santa = this.add.sprite(GAME_WIDTH / 2, 482, 'santa_sheet', 0).setScale(2.1);
-    const oggy = this.add.sprite(GAME_WIDTH / 2 - 155, 496, 'oggy_companion_sheet', 0).setScale(2.1);
-    const jackVehicle = this.add
-      .sprite(GAME_WIDTH / 2 + 235, 504, 'jack_vehicle_sheet', 0)
-      .setScale(1.85);
-    const jack = this.add
-      .sprite(GAME_WIDTH / 2 + 125, 494, 'jack_vehicle_sheet', 0)
-      .setScale(1.25)
-      .setTint(0xa8f5ff);
-    this.stage.add([santa, oggy, jackVehicle, jack]);
+    const santa = this.add.sprite(GAME_WIDTH / 2 + 120, 482, 'santa_sheet', 0).setScale(2.1);
+    const oggy = this.add.sprite(GAME_WIDTH / 2 - 40, 496, 'oggy_companion_sheet', 0).setScale(2.25);
+    this.stage.add([santa, oggy]);
 
-    // Camera zoom-out to reveal the entire celebrating team
+    // Camera zoom-out to reveal the celebration
     this.cameras.main.zoomTo(0.9, 1400, 'Sine.easeInOut');
 
-    // Joyful celebration bounce (Santa celebrates, Oggy jumps, Jack hops out beside vehicle)
-    [santa, oggy, jack].forEach((char, i) => {
+    // Joyful celebration bounce (Oggy jumps high in victory!)
+    [oggy, santa].forEach((char, i) => {
       this.tweens.add({
         targets: char,
-        y: char.y - (i === 1 ? 26 : 18),
+        y: char.y - (i === 0 ? 32 : 16),
         duration: 340,
         delay: i * 100,
         yoyo: true,
@@ -450,11 +443,10 @@ export class FinalScene extends Phaser.Scene {
     this.schedule(2400, () => {
       this.setNarration(
         'FINALE III · A FOND FAREWELL',
-        'With smiles and waves, Oggy and Jack head home—leaving Santa ready for his favorite duty.'
+        'With smiles and waves, Oggy rests—leaving Santa ready to deliver gifts to every home.'
       );
       this.cameras.main.zoomTo(1, 900, 'Sine.easeOut');
       this.tweens.add({ targets: oggy, x: -120, duration: 2000, ease: 'Sine.easeIn' });
-      this.tweens.add({ targets: [jack, jackVehicle], x: GAME_WIDTH + 180, duration: 2000, ease: 'Sine.easeIn' });
     });
 
     this.schedule(4800, () => this.transition(() => this.runBeat4SleighAndGifts()));

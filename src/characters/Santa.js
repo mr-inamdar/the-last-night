@@ -313,9 +313,17 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
 
     // Physics footprint aligned cleanly at Santa's boots so trees/buildings feel natural.
     this.setCollideWorldBounds(true);
-    this.setDepth(20);
+    this.setVisible(false); // Rendered via depth-sorted 2.5D proxy in BillboardRenderer
     this.body.setSize(28, 18);
     this.body.setOffset((FRAME_W - 28) / 2, FRAME_H - 22);
+
+    // Optional 2.5D projection hooks (set via options from GameScene)
+    this.rearCamera = options.rearCamera ?? null;
+    this.billboardRenderer = options.billboardRenderer ?? null;
+    this.groundPlane = options.groundPlane ?? null;
+    this.particleManager = options.particleManager ?? null;
+    this.castAnimTimer = 0;
+    this.z = 0;
 
     // Movement tuning
     this.maxSpeed = options.speed ?? 265;
@@ -355,17 +363,50 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     this.chargedTimer = 0;
     this.giftDeliveryOnly = false;
 
-    // Subtle aiming indicator orbiting Santa toward the mouse cursor.
+    // Subtle aiming indicator orbiting Santa toward the mouse cursor (legacy fallback only).
     this.aimIndicator = scene.add.graphics().setDepth(21);
+    this.aimWorldPoint = { x, y };
+    this._aimHitScratch = { wx: x, wy: y };
 
-    // Warm golden magic lantern aura + directional angled shadow beneath Santa
-    this.lightAura = scene.add
-      .circle(x, y + 8, 46, 0xffe49e, 0.14)
-      .setBlendMode(Phaser.BlendModes.ADD)
-      .setDepth(9);
-    this.castShadow = scene.add
-      .ellipse(x + 12, y + 32, 36, 13, 0x020812, 0.34)
-      .setDepth(8.5);
+    // 2.5D multi-angle proxy sprite + contact shadow + warm lantern halo (registered in BillboardRenderer)
+    this.proxy = null;
+    this.proxyHalo = null;
+    this.billboardEntry = null;
+    this.lightAura = null;
+    this.castShadow = null;
+    if (this.billboardRenderer && scene.textures.exists('santa_25d_sheet')) {
+      this.proxy = scene.add.sprite(0, 0, 'santa_25d_sheet', 0).setOrigin(0.5, 0.92);
+      const shadow = scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      this.proxyHalo = scene.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0xffdca0)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.billboardEntry = this.billboardRenderer.register({
+        sprite: this.proxy,
+        shadow,
+        halo: this.proxyHalo,
+        getPos: () => ({ x: this.x, y: this.y, z: this.z, sortY: this.y }),
+        baseScale: 1.0,
+        shadowScaleX: 0.72,
+        shadowScaleY: 0.56,
+        shadowAlpha: 0.52,
+        haloScale: 1.35,
+        haloAlpha: 0.28,
+        haloOffsetY: -36,
+        fogFactor: 0.35,
+        isActive: () => this.active,
+      });
+      this.proxy.play('santa_25d_idle_rear');
+    } else {
+      this.lightAura = scene.add
+        .circle(x, y + 8, 46, 0xffe49e, 0.14)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setDepth(9);
+      this.castShadow = scene.add
+        .ellipse(x + 12, y + 32, 36, 13, 0x020812, 0.34)
+        .setDepth(8.5);
+      this.setVisible(true);
+    }
 
     // Input bindings
     this.cursors = scene.input.keyboard.createCursorKeys();
@@ -392,9 +433,9 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
 
     this.play('santa_idle');
 
-    // Fire on mouse down (ignoring clicks on interactive UI buttons).
+    // Fire on mouse down (ignoring clicks on interactive UI buttons or paused state).
     this.pointerDownHandler = (pointer, currentlyOver = []) => {
-      if (currentlyOver.length > 0 || this.touchInput.active) return;
+      if (currentlyOver.length > 0 || this.touchInput.active || this.scene.isPaused) return;
       if (pointer.leftButtonDown() && !this.isDefeated) {
         this.tryAttack();
       }
@@ -404,13 +445,11 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
 
   update(time, deltaMs) {
     if (!this.active || this.isDefeated) {
-      this.aimIndicator.clear();
+      if (this.aimIndicator) this.aimIndicator.clear();
       return;
     }
 
     const dt = Math.min(deltaMs / 1000, 0.05);
-    this.setDepth(10 + (this.y / 2200) * 28);
-    if (this.aimIndicator) this.aimIndicator.setDepth(this.depth + 0.5);
     if (this.lightAura) {
       this.lightAura.setPosition(this.x, this.y + 8);
       this.lightAura.setScale(1 + Math.sin(time * 0.004) * 0.06);
@@ -425,33 +464,53 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     if (this.abilityTimer > 0) this.abilityTimer = Math.max(0, this.abilityTimer - deltaMs);
     if (this.chargedTimer > 0) this.chargedTimer = Math.max(0, this.chargedTimer - deltaMs);
     if (this.hitAnimTimer > 0) this.hitAnimTimer = Math.max(0, this.hitAnimTimer - deltaMs);
+    if (this.castAnimTimer > 0) this.castAnimTimer = Math.max(0, this.castAnimTimer - deltaMs);
 
-    // 1. Update aim angle (touch joystick direction when active on touch, else mouse world position)
+    // 1. Update aim angle (touch joystick direction on touch, else exact 2.5D ground-plane raycast!)
     const pointer = this.scene.input.activePointer;
     if (this.touchInput.active) {
       if (Math.hypot(this.touchInput.moveX, this.touchInput.moveY) > 0.15) {
         this.facingAngle = Math.atan2(this.touchInput.moveY, this.touchInput.moveX);
       }
+      this.aimWorldPoint.x = this.x + Math.cos(this.facingAngle) * 140;
+      this.aimWorldPoint.y = this.y + Math.sin(this.facingAngle) * 140;
+    } else if (this.rearCamera) {
+      const screenPt = this.scene.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const hit = this.rearCamera.screenToWorld(screenPt.x, screenPt.y, 0, this._aimHitScratch);
+      this.aimWorldPoint.x = hit.wx;
+      this.aimWorldPoint.y = hit.wy;
+      this.facingAngle = Phaser.Math.Angle.Between(this.x, this.y, hit.wx, hit.wy);
     } else {
       const worldPoint = this.scene.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      this.aimWorldPoint.x = worldPoint.x;
+      this.aimWorldPoint.y = worldPoint.y;
       this.facingAngle = Phaser.Math.Angle.Between(this.x, this.y, worldPoint.x, worldPoint.y);
     }
     this.drawAimIndicator();
 
-    // 2. Read four-directional movement input (WASD + Arrows + optional virtual joystick)
-    let inputX = this.touchInput.moveX || 0;
-    let inputY = this.touchInput.moveY || 0;
-    if (this.cursors.left.isDown || this.keys.left.isDown) inputX -= 1;
-    if (this.cursors.right.isDown || this.keys.right.isDown) inputX += 1;
-    if (this.cursors.up.isDown || this.keys.up.isDown) inputY -= 1;
-    if (this.cursors.down.isDown || this.keys.down.isDown) inputY += 1;
+    // 2. Read four-directional input mapped relative to RearCamera25D yaw!
+    // Pressing W / ArrowUp always moves forward into the screen along the camera look direction.
+    let rawX = this.touchInput.moveX || 0;
+    let rawY = this.touchInput.moveY || 0;
+    if (this.cursors.left.isDown || this.keys.left.isDown) rawX -= 1;
+    if (this.cursors.right.isDown || this.keys.right.isDown) rawX += 1;
+    if (this.cursors.up.isDown || this.keys.up.isDown) rawY -= 1;
+    if (this.cursors.down.isDown || this.keys.down.isDown) rawY += 1;
 
-    // Normalize diagonal input so moving diagonally isn't faster
-    const inputLen = Math.hypot(inputX, inputY);
-    if (inputLen > 0) {
-      inputX /= inputLen;
-      inputY /= inputLen;
+    const rawLen = Math.hypot(rawX, rawY);
+    if (rawLen > 0) {
+      rawX /= rawLen;
+      rawY /= rawLen;
     }
+
+    let inputX = rawX;
+    let inputY = rawY;
+    if (this.rearCamera && rawLen > 0) {
+      const worldDir = this.rearCamera.inputToWorld(rawX, rawY);
+      inputX = worldDir.x;
+      inputY = worldDir.y;
+    }
+    const inputLen = rawLen;
 
     // 3. Smooth velocity update using delta time
     if (this.hitAnimTimer <= 120) {
@@ -470,16 +529,50 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
       this.setFlipX(Math.cos(this.facingAngle) < -0.15);
     }
 
-    // 4. Play appropriate animation (hit -> walk -> idle)
+    // 4. Play appropriate multi-angle 2.5D animation (hit -> cast -> walk/idle by direction)
     const speed = Math.hypot(this.body.velocity.x, this.body.velocity.y);
-    if (this.hitAnimTimer > 0) {
-      if (this.anims.currentAnim?.key !== 'santa_hit') {
-        this.play('santa_hit', true);
+    const moving = speed > 20;
+
+    if (this.proxy) {
+      // Determine view angle relative to current camera yaw (consistent at all 360°!)
+      const refAngle =
+        moving && this.castAnimTimer <= 0 ? Math.atan2(this.body.velocity.y, this.body.velocity.x) : this.facingAngle;
+      const relAngle = this.rearCamera ? this.rearCamera.getRelativeAngle(refAngle) : refAngle + Math.PI / 2;
+      const absRel = Math.abs(relAngle);
+
+      if (this.hitAnimTimer > 0) {
+        this.proxy.play('santa_25d_hit', true);
+      } else if (this.castAnimTimer > 0 && absRel < 1.35) {
+        this.proxy.play('santa_25d_cast_rear', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel < 0.85 || !moving) {
+        this.proxy.play(moving ? 'santa_25d_walk_rear' : 'santa_25d_idle_rear', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel > 2.28) {
+        this.proxy.play('santa_25d_walk_front', true);
+        this.proxy.setFlipX(false);
+      } else {
+        this.proxy.play('santa_25d_walk_side', true);
+        this.proxy.setFlipX(relAngle < 0);
       }
-    } else if (speed > 20) {
-      if (this.anims.currentAnim?.key !== 'santa_walk') {
-        this.play('santa_walk', true);
+
+      if (this.billboardEntry) {
+        this.proxy.setRotation(Phaser.Math.Linear(this.proxy.rotation, Phaser.Math.Clamp(rawX * 0.06, -0.06, 0.06), 0.16));
+        this.billboardEntry.baseAlpha = this.alpha;
+        this.billboardEntry.haloScale = 1.35 + Math.sin(time * 0.004) * 0.09;
       }
+
+      if (moving) {
+        this.footstepTimer -= deltaMs;
+        if (this.footstepTimer <= 0) {
+          this.footstepTimer = 240;
+          this.spawnFootstepPuff();
+        }
+      }
+    } else if (this.hitAnimTimer > 0) {
+      if (this.anims.currentAnim?.key !== 'santa_hit') this.play('santa_hit', true);
+    } else if (moving) {
+      if (this.anims.currentAnim?.key !== 'santa_walk') this.play('santa_walk', true);
       this.footstepTimer -= deltaMs;
       if (this.footstepTimer <= 0) {
         this.footstepTimer = 240;
@@ -529,14 +622,37 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   }
 
   drawAimIndicator() {
+    if (!this.aimIndicator) return;
     this.aimIndicator.clear();
-    if (this.giftDeliveryOnly) return;
+    if (this.giftDeliveryOnly || this.isDefeated) return;
+
+    // 2.5D mode: draw perspective-accurate aim vector + targeting ring flat on the snow plane
+    if (this.groundPlane && this.rearCamera) {
+      const dist = 54;
+      const sx = this.x + Math.cos(this.facingAngle) * 26;
+      const sy = this.y + Math.sin(this.facingAngle) * 26;
+      const tx = this.x + Math.cos(this.facingAngle) * dist;
+      const ty = this.y + Math.sin(this.facingAngle) * dist;
+      this.groundPlane.drawGroundBeam(this.rearCamera, sx, sy, tx, ty, 4.5, 0xfff3c4, 0.72, 0);
+      this.groundPlane.drawGroundRing(
+        this.rearCamera,
+        this.aimWorldPoint.x,
+        this.aimWorldPoint.y,
+        14,
+        2.5,
+        0x9ee8ff,
+        0.78,
+        0.1,
+        16
+      );
+      return;
+    }
+
     const dist = 36;
     const ax = this.x + Math.cos(this.facingAngle) * dist;
     const ay = this.y + 4 + Math.sin(this.facingAngle) * dist;
     const tipX = this.x + Math.cos(this.facingAngle) * (dist + 12);
     const tipY = this.y + 4 + Math.sin(this.facingAngle) * (dist + 12);
-
     this.aimIndicator.lineStyle(2.5, 0xfff3c4, 0.85);
     this.aimIndicator.lineBetween(ax, ay, tipX, tipY);
     this.aimIndicator.fillStyle(0x9ee8ff, 0.9);
@@ -546,19 +662,30 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   tryAttack() {
     if (this.giftDeliveryOnly || this.attackTimer > 0 || this.isDefeated) return false;
     this.attackTimer = this.attackCooldownMs;
+    this.castAnimTimer = 170;
 
     this.fireSnowball(this.facingAngle, 560, 1);
     this.playCastSfx();
 
-    // Subtle casting recoil animation
-    this.scene.tweens.add({
-      targets: this,
-      scaleX: 1.07,
-      scaleY: 0.94,
-      duration: 70,
-      yoyo: true,
-      ease: 'Quad.easeOut',
-    });
+    // Subtle casting recoil pulse
+    if (this.billboardEntry) {
+      this.scene.tweens.add({
+        targets: this.billboardEntry,
+        baseScaleX: { from: 1.09, to: 1 },
+        baseScaleY: { from: 0.93, to: 1 },
+        duration: 85,
+        ease: 'Quad.easeOut',
+      });
+    } else {
+      this.scene.tweens.add({
+        targets: this,
+        scaleX: 1.07,
+        scaleY: 0.94,
+        duration: 70,
+        yoyo: true,
+        ease: 'Quad.easeOut',
+      });
+    }
 
     return true;
   }
@@ -566,26 +693,26 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   tryMagicalAbility() {
     if (this.giftDeliveryOnly || this.abilityTimer > 0 || this.isDefeated) return false;
     this.abilityTimer = this.abilityCooldownMs;
+    this.castAnimTimer = 320;
 
-    // Starlight Nova: radial volley of 8 enchanted snowballs + expanding golden ring
+    // Starlight Nova: radial volley of 8 enchanted snowballs + expanding golden ground shockwave
     const count = 8;
     for (let i = 0; i < count; i += 1) {
       const angle = this.facingAngle + (Math.PI * 2 * i) / count;
       this.fireSnowball(angle, 480, 1.35);
     }
 
-    const ring = this.scene.add.circle(this.x, this.y + 6, 16, 0xf5c451, 0.12).setDepth(18);
-    ring.setStrokeStyle(4, 0xfff3c4, 0.95);
-    this.scene.tweens.add({
-      targets: ring,
-      radius: 135,
-      alpha: 0,
-      duration: 420,
-      ease: 'Cubic.easeOut',
-      onComplete: () => ring.destroy(),
-    });
+    if (this.particleManager) {
+      this.particleManager.spawnGroundWave(this.x, this.y, 165, 0xfff3c4, 420);
+      this.particleManager.spawnLightBurst(this.x, this.y, 0xffe49e, 18, 34);
+    }
 
-    this.scene.cameras.main.shake(150, 0.005);
+    if (this.rearCamera) {
+      this.rearCamera.addShake(0.006, 0.2);
+      this.rearCamera.pulseZoom(0.09, 0.14);
+    } else {
+      this.scene.cameras.main.shake(150, 0.005);
+    }
     this.playAbilitySfx();
     return true;
   }
@@ -593,30 +720,27 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
   tryChargedSnowball() {
     if (this.giftDeliveryOnly || this.chargedTimer > 0 || this.isDefeated) return false;
     this.chargedTimer = this.chargedCooldownMs;
+    this.castAnimTimer = 340;
 
-    const chargeRing = this.scene.add
-      .circle(this.x, this.y + 4, 46, 0xffe49e, 0.14)
-      .setDepth(21);
-    chargeRing.setStrokeStyle(3, 0xfff3c4, 0.92);
+    if (this.particleManager) {
+      this.particleManager.spawnGroundWave(this.x, this.y, 68, 0xffe49e, 260, true);
+    }
 
-    this.scene.tweens.add({
-      targets: chargeRing,
-      radius: 14,
-      alpha: 0.95,
-      duration: 280,
-      ease: 'Cubic.easeIn',
-      onComplete: () => {
-        chargeRing.destroy();
-        if (!this.active || this.isDefeated) return;
-        const sx = this.x + Math.cos(this.facingAngle) * 28;
-        const sy = this.y + 4 + Math.sin(this.facingAngle) * 28;
-        if (this.projectileManager) {
-          this.projectileManager.spawn('santa_charged_snowball', sx, sy, this.facingAngle);
-        } else {
-          this.fireSnowball(this.facingAngle, 470, 1.5);
-        }
+    this.scene.time.delayedCall(260, () => {
+      if (!this.active || this.isDefeated) return;
+      const sx = this.x + Math.cos(this.facingAngle) * 28;
+      const sy = this.y + 4 + Math.sin(this.facingAngle) * 28;
+      if (this.projectileManager) {
+        this.projectileManager.spawn('santa_charged_snowball', sx, sy, this.facingAngle);
+      } else {
+        this.fireSnowball(this.facingAngle, 470, 1.5);
+      }
+      if (this.rearCamera) {
+        this.rearCamera.addShake(0.005, 0.16);
+        this.rearCamera.pulsePitch(-0.02, 0.15);
+      } else {
         this.scene.cameras.main.shake(120, 0.004);
-      },
+      }
     });
     return true;
   }
@@ -718,7 +842,11 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
       this.setVelocity(this.currentVx, this.currentVy);
     }
 
-    this.scene.cameras.main.shake(220, 0.008);
+    if (this.rearCamera) {
+      this.rearCamera.addShake(0.01, 0.25);
+    } else {
+      this.scene.cameras.main.shake(220, 0.008);
+    }
     this.playHitSfx();
 
     if (this.onHealthChange) {
@@ -727,8 +855,11 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
 
     // Clear red flash shortly after impact
     this.scene.time.delayedCall(180, () => {
-      if (this.active) this.clearTint();
+      if (!this.active) return;
+      this.clearTint();
+      if (this.billboardEntry) this.billboardEntry.baseTint = 0xffffff;
     });
+    if (this.billboardEntry) this.billboardEntry.baseTint = 0xff7780;
 
     // Invulnerability flicker window
     const flicker = this.scene.tweens.add({
@@ -740,6 +871,7 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
       onComplete: () => {
         if (this.active) {
           this.setAlpha(1);
+          if (this.billboardEntry) this.billboardEntry.baseAlpha = 1;
           this.isInvulnerable = false;
         }
       },
@@ -761,14 +893,10 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     if (this.onHealthChange) {
       this.onHealthChange(this.hearts, this.maxHearts);
     }
-    const glow = this.scene.add.circle(this.x, this.y + 4, 22, 0xffe49e, 0.4).setDepth(19);
-    this.scene.tweens.add({
-      targets: glow,
-      radius: 56,
-      alpha: 0,
-      duration: 380,
-      onComplete: () => glow.destroy(),
-    });
+    if (this.particleManager) {
+      this.particleManager.spawnGroundWave(this.x, this.y, 76, 0xffe49e, 400);
+      this.particleManager.spawnLightBurst(this.x, this.y, 0xffe49e, 10, 32);
+    }
     return true;
   }
 
@@ -778,28 +906,19 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     this.isInvulnerable = false;
     this.setAlpha(1);
     this.clearTint();
+    if (this.billboardEntry) {
+      this.billboardEntry.baseAlpha = 1;
+      this.billboardEntry.baseTint = 0xffffff;
+    }
     if (this.onHealthChange) {
       this.onHealthChange(this.hearts, this.maxHearts);
     }
   }
 
   spawnFootstepPuff() {
-    const puff = this.scene.add
-      .circle(
-        this.x + Phaser.Math.Between(-8, 8),
-        this.y + 30,
-        Phaser.Math.FloatBetween(3, 5.5),
-        0xeaf6ff,
-        0.52
-      )
-      .setDepth(5);
-    this.scene.tweens.add({
-      targets: puff,
-      scale: 1.8,
-      alpha: 0,
-      duration: 340,
-      onComplete: () => puff.destroy(),
-    });
+    if (this.particleManager) {
+      this.particleManager.spawnSnowPuff(this.x + Phaser.Math.Between(-8, 8), this.y + 4, 4);
+    }
   }
 
   playCastSfx() {
@@ -869,6 +988,22 @@ export class Santa extends Phaser.Physics.Arcade.Sprite {
     if (this.aimIndicator) {
       this.aimIndicator.destroy();
       this.aimIndicator = null;
+    }
+    if (this.lightAura) {
+      this.lightAura.destroy();
+      this.lightAura = null;
+    }
+    if (this.castShadow) {
+      this.castShadow.destroy();
+      this.castShadow = null;
+    }
+    if (this.billboardRenderer && this.billboardEntry) {
+      this.billboardRenderer.unregister(this.billboardEntry);
+      this.billboardEntry = null;
+    }
+    if (this.proxy) {
+      this.proxy.destroy();
+      this.proxy = null;
     }
     super.destroy(fromScene);
   }

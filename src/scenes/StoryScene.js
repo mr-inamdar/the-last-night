@@ -71,7 +71,7 @@ export class StoryScene extends Phaser.Scene {
       .text(
         GAME_WIDTH / 2,
         376,
-        'The Frost Beast, Ice Spinosaurus, and Frozen Sky Dragon have dimmed\nthe Christmas Star and frozen the North Pole.\n\nOnly Santa—joined soon by Oggy and Jack—can gather the lost shards\nand restore the Last Light.',
+        'The Frost Beast, Ice Spinosaurus, and Frozen Sky Dragon have dimmed\nthe Christmas Star and frozen the North Pole.\n\nOnly Oggy can gather the lost shards,\ndefeat the monsters, and restore the Last Light.',
         {
           fontFamily: 'Georgia, "Times New Roman", serif',
           fontSize: '20px',

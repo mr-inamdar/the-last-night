@@ -485,7 +485,7 @@ export class Menu {
       ['MOVEMENT', 'WASD / Arrow Keys (or on-screen virtual joystick on touch devices).'],
       ['COMBAT', 'Mouse Aim + Click: Snowball · Q: Charged Ball · SPACE: Starlight Nova.'],
       ['RESTORE', 'Hold E near a defeated boss Star Shrine or the Central Tree to restore its light.'],
-      ['COMPANIONS', 'Oggy & Jack fight beside you automatically and share a 100 HP pool.'],
+      ['HERO', 'Oggy fights alone against the Frozen Monsters with magical snow abilities.'],
       ['PAUSE / MENU', 'Press ESC during gameplay to pause, adjust settings, or restart.'],
     ];
 

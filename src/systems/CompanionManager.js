@@ -1,12 +1,9 @@
 import Phaser from 'phaser';
 import { Oggy } from '../characters/Oggy.js';
-import { Jack } from '../characters/Jack.js';
 
 /**
- * Manages Oggy and Jack as Santa's AI companions sharing a single 100 HP pool.
- * - Damage to either companion reduces the same shared HP.
- * - At 0 HP both become temporarily unavailable until Santa reaches a checkpoint.
- * - Neither companion collides with Santa so they can never block player movement.
+ * Manages Oggy as the sole hero (Jack removed) with a 100 HP pool.
+ * Maintains the existing health/checkpoint API for CombatManager and GameScene.
  */
 export class CompanionManager {
   constructor(scene, santa, obstacles, options = {}) {
@@ -30,27 +27,27 @@ export class CompanionManager {
         allowGravity: false,
       });
 
+    const renderOpts = {
+      billboardRenderer: options.billboardRenderer ?? null,
+      particleManager: options.particleManager ?? null,
+      groundPlane: options.groundPlane ?? null,
+      rearCamera: options.rearCamera ?? null,
+    };
+
     this.oggy = new Oggy(
       scene,
-      santa.x - 76,
-      santa.y + 24,
+      santa.x,
+      santa.y,
       this,
       this.projectiles,
-      this.projectileManager
+      this.projectileManager,
+      renderOpts
     );
-    this.jack = new Jack(
-      scene,
-      santa.x + 92,
-      santa.y + 36,
-      this,
-      this.projectiles,
-      this.projectileManager
-    );
+    this.jack = null;
 
-    // Companions avoid solid world obstacles (never collide with Santa!)
+    // Oggy avoids solid world obstacles
     if (obstacles) {
       scene.physics.add.collider(this.oggy, obstacles);
-      scene.physics.add.collider(this.jack, obstacles);
       if (!this.projectileManager) {
         scene.physics.add.collider(this.projectiles, obstacles, (proj) => {
           this.destroyProjectile(proj, true);
@@ -66,9 +63,8 @@ export class CompanionManager {
       this.invulnerableMs = Math.max(0, this.invulnerableMs - deltaMs);
     }
 
-    if (this.available) {
+    if (this.available && this.oggy) {
       this.oggy.updateAI(time, deltaMs, this.santa, enemies, this.obstacles);
-      this.jack.updateAI(time, deltaMs, this.santa, enemies, this.obstacles);
     }
 
     // Clean up expired projectiles only when not managed by ProjectileManager
@@ -115,13 +111,13 @@ export class CompanionManager {
     this.sharedHp = Math.max(0, this.sharedHp - amount);
     this.invulnerableMs = 450;
 
-    // Brief hit flash on both companions to reinforce shared health link
-    [this.oggy, this.jack].forEach((ally) => {
-      ally.setTint(0xff7d88);
+    // Brief hit flash on Oggy
+    if (this.oggy) {
+      this.oggy.setTint(0xff7d88);
       this.scene.time.delayedCall(180, () => {
-        if (ally.active) ally.clearTint();
+        if (this.oggy?.active) this.oggy.clearTint();
       });
-    });
+    }
 
     if (this.sharedHp <= 0) {
       this.setUnavailable();
@@ -134,20 +130,19 @@ export class CompanionManager {
   setUnavailable() {
     if (!this.available) return;
     this.available = false;
-    [this.oggy, this.jack].forEach((ally) => {
-      ally.spawnPoof();
-      ally.setVisible(false);
-      ally.setActive(false);
-      ally.body.enable = false;
-    });
+    if (this.oggy) {
+      this.oggy.spawnPoof();
+      this.oggy.setVisible(false);
+      this.oggy.setActive(false);
+      this.oggy.body.enable = false;
+    }
     if (this.onStatusMessage) {
-      this.onStatusMessage('Oggy & Jack are recovering! Reach a checkpoint to call them back.');
+      this.onStatusMessage('Oggy is recovering! Reach a checkpoint to restore.');
     }
   }
 
   /**
-   * Restores both companions with full shared HP at a mission checkpoint
-   * (e.g. Santa's Workshop or completing/inspecting a checkpoint shrine).
+   * Restores Oggy with full 100 HP at a mission checkpoint.
    */
   restoreAtCheckpoint() {
     this.sharedHp = this.maxSharedHp;
@@ -155,23 +150,21 @@ export class CompanionManager {
     this.available = true;
     this.invulnerableMs = 0;
 
-    this.oggy.setPosition(this.santa.x - 76, this.santa.y + 24);
-    this.jack.setPosition(this.santa.x + 92, this.santa.y + 36);
-
-    [this.oggy, this.jack].forEach((ally) => {
-      ally.setActive(true).setVisible(true).clearTint();
-      ally.body.enable = true;
-      if (wasDown) ally.spawnPoof();
-    });
+    if (this.oggy) {
+      this.oggy.setPosition(this.santa.x, this.santa.y);
+      this.oggy.setActive(true).setVisible(true).clearTint();
+      this.oggy.body.enable = true;
+      if (wasDown) this.oggy.spawnPoof();
+    }
 
     this.emitHealth();
     if (wasDown && this.onStatusMessage) {
-      this.onStatusMessage('Oggy & Jack have returned to the fight!');
+      this.onStatusMessage('Oggy has returned to the fight!');
     }
   }
 
   getActiveCompanions() {
-    return this.available ? [this.oggy, this.jack] : [];
+    return this.available && this.oggy ? [this.oggy] : [];
   }
 
   getProjectiles() {

@@ -312,8 +312,12 @@ export function ensureProjectileTextures(scene) {
  * Ally and enemy projectiles live in separate physics groups to prevent friendly fire.
  */
 export class ProjectileManager {
-  constructor(scene) {
+  constructor(scene, options = {}) {
     this.scene = scene;
+    this.billboardRenderer = options.billboardRenderer ?? null;
+    this.rearCamera = options.rearCamera ?? null;
+    this.groundPlane = options.groundPlane ?? null;
+    this.particleManager = options.particleManager ?? null;
     ensureProjectileTextures(scene);
 
     this.allyProjectiles = scene.physics.add.group({
@@ -325,6 +329,7 @@ export class ProjectileManager {
       allowGravity: false,
     });
     this.sfxCooldowns = {};
+    this.fallingMeteors = [];
   }
 
   getConfig(weaponType) {
@@ -337,19 +342,50 @@ export class ProjectileManager {
     const group = team === 'enemy' ? this.enemyProjectiles : this.allyProjectiles;
 
     // Reuse an inactive sprite from the pool if available, otherwise allocate.
+    // Replaces expensive per-projectile WebGL postFX.addGlow() with a pooled additive halo sprite!
     let proj = group.getFirstDead(false);
     if (!proj) {
       proj = group.create(x, y, cfg.texture);
       if (!proj) return null;
-      if (this.scene.renderer?.type === Phaser.WEBGL && proj.postFX) {
-        const glowColor = team === 'enemy' ? 0x36e6ff : 0xffe8a3;
-        proj.postFX.addGlow(glowColor, 1.8, 0, false, 0.12, 6);
+      if (this.billboardRenderer) {
+        proj.setVisible(false);
+        const proxy = this.scene.add.image(0, 0, cfg.texture).setOrigin(0.5);
+        const shadow = this.scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+        const halo = this.scene.add
+          .image(0, 0, 'fx_glow_halo')
+          .setTint(team === 'enemy' ? 0x36e6ff : 0xffe8a3)
+          .setBlendMode(Phaser.BlendModes.ADD);
+        proj._proxy = proxy;
+        proj._halo = halo;
+        proj._billboardEntry = this.billboardRenderer.register({
+          sprite: proxy,
+          shadow,
+          halo,
+          getPos: () => ({ x: proj.x, y: proj.y, z: proj.z ?? 26, sortY: proj.y }),
+          baseScale: 1,
+          shadowScaleX: 0.34,
+          shadowScaleY: 0.32,
+          shadowAlpha: 0.38,
+          haloScale: 0.72,
+          haloAlpha: 0.56,
+          applyFogTint: false,
+          isActive: () => proj.active,
+          onProject: () => {
+            proxy.setAngle(proj.angle);
+          },
+        });
       }
     } else {
       proj.setTexture(cfg.texture);
       proj.setPosition(x, y);
-      proj.setActive(true).setVisible(true);
+      proj.setActive(true).setVisible(!this.billboardRenderer);
       proj.body.enable = true;
+      if (proj._proxy) {
+        proj._proxy.setTexture(cfg.texture);
+      }
+      if (proj._halo) {
+        proj._halo.setTint(team === 'enemy' ? 0x36e6ff : 0xffe8a3);
+      }
     }
 
     const speed = overrides.speed ?? cfg.speed;
@@ -360,6 +396,13 @@ export class ProjectileManager {
     proj.setDepth(24);
     proj.setAlpha(1);
     proj.setAngle(cfg.alignToVelocity ? Phaser.Math.RadToDeg(angle) : 0);
+    proj.z = overrides.z ?? (weaponType === 'dragon_ice_breath' ? 42 : 24);
+    if (proj._billboardEntry) {
+      proj._billboardEntry.baseScaleX = scale;
+      proj._billboardEntry.baseScaleY = scale;
+      proj._billboardEntry.haloScale = weaponType === 'santa_charged_snowball' ? 1.25 : 0.72 * scale;
+      proj._billboardEntry.shadowScaleX = weaponType === 'beast_rolling_snowball' ? 0.6 : 0.32 * scale;
+    }
 
     const texFrameW = proj.width || 24;
     const texFrameH = proj.height || 24;
@@ -418,26 +461,50 @@ export class ProjectileManager {
   }
 
   /**
-   * Frozen Sky Dragon's telegraphed falling ice meteor strike.
+   * Frozen Sky Dragon's telegraphed falling ice meteor strike in true 3D height!
    */
   fireFallingIce(targetX, targetY, onImpact) {
     const cfg = this.getConfig('dragon_falling_ice');
+    if (this.billboardRenderer && this.groundPlane && this.rearCamera) {
+      const shard = this.scene.add.image(0, 0, cfg.texture).setOrigin(0.5);
+      const shadow = this.scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      const halo = this.scene.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0x52b8ff)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      const meteor = {
+        x: targetX,
+        y: targetY,
+        z: 360,
+        elapsed: 0,
+        durationMs: 680,
+        shard,
+        halo,
+        onImpact,
+        cfg,
+        entry: null,
+      };
+      meteor.entry = this.billboardRenderer.register({
+        sprite: shard,
+        shadow,
+        halo,
+        getPos: () => ({ x: meteor.x, y: meteor.y, z: meteor.z, sortY: meteor.y }),
+        baseScale: 1.4,
+        shadowScaleX: 0.9,
+        shadowScaleY: 0.55,
+        shadowAlpha: 0.5,
+        haloScale: 1.2,
+        haloAlpha: 0.55,
+        applyFogTint: false,
+      });
+      this.fallingMeteors.push(meteor);
+      return;
+    }
+
     const shadow = this.scene.add.circle(targetX, targetY, 10, 0x36aaff, 0.25).setDepth(6);
     shadow.setStrokeStyle(2, 0xa8f9ff, 0.85);
-
-    this.scene.tweens.add({
-      targets: shadow,
-      radius: 38,
-      alpha: 0.55,
-      duration: 680,
-      ease: 'Sine.easeIn',
-    });
-
-    const shard = this.scene.add
-      .image(targetX, targetY - 340, cfg.texture)
-      .setScale(1.35)
-      .setDepth(42);
-
+    this.scene.tweens.add({ targets: shadow, radius: 38, alpha: 0.55, duration: 680, ease: 'Sine.easeIn' });
+    const shard = this.scene.add.image(targetX, targetY - 340, cfg.texture).setScale(1.35).setDepth(42);
     this.scene.tweens.add({
       targets: shard,
       y: targetY,
@@ -455,6 +522,39 @@ export class ProjectileManager {
   }
 
   update(deltaMs) {
+    // Advance falling 3D ice meteors
+    for (let i = this.fallingMeteors.length - 1; i >= 0; i -= 1) {
+      const m = this.fallingMeteors[i];
+      m.elapsed += deltaMs;
+      const t = Math.min(1, m.elapsed / m.durationMs);
+      m.z = 360 * (1 - t * t);
+      if (this.groundPlane && this.rearCamera) {
+        this.groundPlane.drawGroundRing(
+          this.rearCamera,
+          m.x,
+          m.y,
+          Phaser.Math.Linear(14, 44, t),
+          3,
+          0x76e8ff,
+          0.35 + t * 0.6,
+          0.1 + t * 0.22
+        );
+      }
+      if (t >= 1) {
+        this.spawnImpact(m.x, m.y, m.cfg.tintImpact, 14);
+        this.playSfx('heavy');
+        if (this.rearCamera) {
+          this.rearCamera.addShake(0.007, 0.16);
+        }
+        if (this.billboardRenderer && m.entry) {
+          this.billboardRenderer.unregister(m.entry);
+        }
+        m.shard.destroy();
+        if (m.onImpact) m.onImpact(m.x, m.y, m.cfg.damage, m.cfg.companionDamage, 42);
+        this.fallingMeteors.splice(i, 1);
+      }
+    }
+
     const bounds = this.scene.physics.world.bounds;
     const stepGroup = (group) => {
       group.children.iterate((proj) => {
@@ -467,18 +567,11 @@ export class ProjectileManager {
 
         proj.trailTimer -= deltaMs;
         if (proj.trailTimer <= 0) {
-          proj.trailTimer = proj.weaponType === 'santa_charged_snowball' ? 35 : 65;
-          const color = proj.ownerTeam === 'enemy' ? 0x76e8ff : 0xdcf5ff;
-          const puff = this.scene.add
-            .circle(proj.x, proj.y, proj.weaponType === 'santa_charged_snowball' ? 5 : 2.8, color, 0.56)
-            .setDepth(21);
-          this.scene.tweens.add({
-            targets: puff,
-            alpha: 0,
-            scale: 0.25,
-            duration: 210,
-            onComplete: () => puff.destroy(),
-          });
+          proj.trailTimer = proj.weaponType === 'santa_charged_snowball' ? 40 : 85;
+          if (this.particleManager) {
+            const color = proj.ownerTeam === 'enemy' ? 0x76e8ff : 0xdcf5ff;
+            this.particleManager.spawnSnowPuff(proj.x, proj.y, proj.z ?? 24, color);
+          }
         }
 
         if (
@@ -500,17 +593,9 @@ export class ProjectileManager {
   recycle(proj, withImpact = true) {
     if (!proj || !proj.active) return;
     if (withImpact) {
-      this.spawnImpact(proj.x, proj.y, proj.tintImpact, proj.splashRadius > 0 ? 18 : 8);
-      if (proj.splashRadius > 0) {
-        const ring = this.scene.add.circle(proj.x, proj.y, 16, 0xfff3c4, 0.16).setDepth(22);
-        ring.setStrokeStyle(3, 0xf5c451, 0.9);
-        this.scene.tweens.add({
-          targets: ring,
-          radius: proj.splashRadius,
-          alpha: 0,
-          duration: 300,
-          onComplete: () => ring.destroy(),
-        });
+      this.spawnImpact(proj.x, proj.y, proj.tintImpact, proj.splashRadius > 0 ? 16 : 8);
+      if (proj.splashRadius > 0 && this.particleManager) {
+        this.particleManager.spawnGroundWave(proj.x, proj.y, proj.splashRadius, 0xf5c451, 320);
       }
     }
 
@@ -522,18 +607,9 @@ export class ProjectileManager {
   }
 
   spawnImpact(x, y, tintColors, count = 8) {
-    const burst = this.scene.add.particles(x, y, 'snowflake_soft', {
-      speed: { min: 45, max: 165 },
-      angle: { min: 0, max: 360 },
-      lifespan: { min: 220, max: 420 },
-      scale: { start: 0.45, end: 0 },
-      alpha: { start: 0.95, end: 0 },
-      tint: tintColors,
-      emitting: false,
-    });
-    burst.setDepth(28);
-    burst.explode(count);
-    this.scene.time.delayedCall(460, () => burst.destroy());
+    if (this.particleManager) {
+      this.particleManager.spawnLightBurst(x, y, tintColors, count, 28);
+    }
   }
 
   playSfx(kind) {
@@ -574,6 +650,11 @@ export class ProjectileManager {
   }
 
   destroy() {
+    this.fallingMeteors.forEach((m) => {
+      if (this.billboardRenderer && m.entry) this.billboardRenderer.unregister(m.entry);
+      if (m.shard?.active) m.shard.destroy();
+    });
+    this.fallingMeteors = [];
     this.allyProjectiles.destroy(true);
     this.enemyProjectiles.destroy(true);
   }

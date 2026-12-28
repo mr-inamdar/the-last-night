@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { COLORS, GAME_HEIGHT, GAME_WIDTH, SCENE_KEYS } from '../config.js';
+import { CAMERA_25D, COLORS, GAME_HEIGHT, GAME_WIDTH, SCENE_KEYS } from '../config.js';
 import { audioManager } from '../audio/AudioManager.js';
 import { Santa } from '../characters/Santa.js';
 import { ParticleManager } from '../systems/ParticleManager.js';
@@ -9,16 +9,35 @@ import { CombatManager } from '../systems/CombatManager.js';
 import { BossManager } from '../systems/BossManager.js';
 import { ObjectiveManager } from '../systems/ObjectiveManager.js';
 import { RestorationManager } from '../systems/RestorationManager.js';
+import { WEATHER_MODES, WeatherManager } from '../systems/WeatherManager.js';
+import { ProgressionManager } from '../systems/ProgressionManager.js';
+import { spawnVillageMonsters } from '../enemies/VillageMonsters.js';
 import { WORLD_HEIGHT, WORLD_WIDTH, World } from '../world/World.js';
+import { RearCamera25D } from '../render/RearCamera25D.js';
+import { HorizonBackdrop } from '../render/HorizonBackdrop.js';
+import { GroundPlane25D } from '../render/GroundPlane25D.js';
+import { BillboardRenderer } from '../render/BillboardRenderer.js';
+import { Lighting25D } from '../render/Lighting25D.js';
+import { buildAll25DTextures } from '../render/TextureAtlas.js';
 
 /**
- * Main playable scene integrating Santa with the detailed Phase 4
- * tile-based Christmas village, three boss arenas, snowfall, footprints,
- * interactive houses, region banner, and live mini-map.
+ * Main playable 2.5D scene featuring:
+ * - Third-person rear-follow perspective camera (RearCamera25D)
+ * - Northern aurora parallax sky & glacial mountains (HorizonBackdrop)
+ * - Perspective-mapped WebGL snow ground plane + ice shimmer + fog (GroundPlane25D)
+ * - Strict depth-sorted 2.5D billboards with multi-angle Santa/Oggy/Jack (BillboardRenderer)
+ * - Half-resolution dynamic multiply lightmap (Lighting25D) — zero per-sprite postFX FBOs!
+ * - All original gameplay, physics, bosses, companions, star restoration, gifts & mobile controls
  */
 export class GameScene extends Phaser.Scene {
   constructor() {
     super({ key: SCENE_KEYS.GAME });
+    this.rearCamera = null;
+    this.horizon = null;
+    this.groundPlane = null;
+    this.billboardRenderer = null;
+    this.lighting = null;
+
     this.santa = null;
     this.companions = null;
     this.projectiles = null;
@@ -27,12 +46,18 @@ export class GameScene extends Phaser.Scene {
     this.objectives = null;
     this.restoration = null;
     this.world = null;
-    this.frozenAtmosphere = null;
-    this.objectiveHud = null;
-    this.bossHud = null;
-    this.minimapTargetRing = null;
     this.particles = null;
+    this.weather = null;
+    this.progression = null;
+    this.xpText = null;
+    this.xpBarFill = null;
+
     this.practiceTargets = [];
+    this.villageMonsters = [];
+    this.minimapVisible = true;
+    this.minimapGroup = null;
+    this.minimapMobDots = [];
+    this.minimapDirIndicator = null;
     this.currentInteractable = null;
     this.currentRegion = '';
     this.interactPrompt = null;
@@ -41,14 +66,20 @@ export class GameScene extends Phaser.Scene {
     this.heartIcons = [];
     this.abilityBarFill = null;
     this.abilityLabel = null;
+    this.chargedBarFill = null;
+    this.chargedLabel = null;
     this.companionBarFill = null;
     this.companionHpText = null;
+    this.objectiveHud = null;
+    this.bossHud = null;
     this.minimapSantaDot = null;
+    this.minimapTargetRing = null;
     this.minimapConfig = null;
-    this.gameOverOverlay = null;
-    this.missionStartMs = 0;
+    this.frozenAtmosphere = null;
+
     this.elapsedMs = 0;
     this.isCompletingMission = false;
+    this.isDefeatTransitioning = false;
     this.isPaused = false;
     this.pauseOverlay = null;
     this.timerText = null;
@@ -56,52 +87,185 @@ export class GameScene extends Phaser.Scene {
     this.giftsCollected = 0;
     this.totalGifts = 5;
     this.giftPickups = [];
-    this.chargedBarFill = null;
-    this.chargedLabel = null;
     this.mobileControls = null;
+
+    // Reusable buffers to avoid per-frame allocations
+    this._lights = [];
+    this._lastAbilityKey = '';
+    this._lastChargedKey = '';
+    this._lastTimerSec = -1;
+    this._projScratch = { sx: 0, sy: 0, scale: 1, visible: false };
   }
 
   create() {
-    this.missionStartMs = Date.now();
     this.elapsedMs = 0;
     this.isCompletingMission = false;
+    this.isDefeatTransitioning = false;
     this.isPaused = false;
     this.pauseOverlay = null;
     this.giftsCollected = 0;
     this.giftPickups = [];
+    this._lastAbilityKey = '';
+    this._lastChargedKey = '';
+    this._lastTimerSec = -1;
+
+    // Reset HUD references before createHud() so callbacks during create() never touch destroyed objects
+    this.heartIcons = [];
+    this.abilityBarFill = null;
+    this.abilityLabel = null;
+    this.chargedBarFill = null;
+    this.chargedLabel = null;
+    this.companionBarFill = null;
+    this.companionHpText = null;
+    this.xpBarFill = null;
+    this.xpText = null;
+    this.objectiveHud = null;
+    this.bossHud = null;
+    this.toastText = null;
+    this.regionText = null;
+    this.timerText = null;
+    this.giftText = null;
+    this.minimapSantaDot = null;
+    this.minimapEnemyDot = null;
+    this.minimapTargetRing = null;
+    this.minimapDirIndicator = null;
+    this.minimapMobDots = [];
+    this.minimapGroup = null;
+    this.minimapConfig = null;
+
+    // Ensure procedural 2.5D textures exist even if jumping straight to GameScene
+    buildAll25DTextures(this);
+
+    // Keep Phaser's main 2D camera locked on logical stage center (RearCamera25D owns projection!)
+    this.cameras.main.stopFollow();
+    this.cameras.main.setZoom(1);
+    this.cameras.main.centerOn(GAME_WIDTH / 2, GAME_HEIGHT / 2);
     this.cameras.main.fadeIn(500, 4, 13, 29);
+
     this.input.addPointer(2);
     audioManager.unlock(this);
     audioManager.stopMusic(120);
     audioManager.playHeroEntryAndCombat(false);
 
-    // Atmospheric particle system (two-layer snowfall + footprints + bursts)
-    this.particles = new ParticleManager(this, WORLD_WIDTH, WORLD_HEIGHT);
-    this.particles.createSnowfall();
+    // 1. Initialize 2.5D rear-follow camera, northern horizon sky, billboard sorter & lightmap
+    this.rearCamera = new RearCamera25D(WORLD_WIDTH, WORLD_HEIGHT);
+    this.horizon = new HorizonBackdrop(this, WORLD_WIDTH);
+    this.billboardRenderer = new BillboardRenderer(this, this.rearCamera);
+    this.lighting = new Lighting25D(this, this.rearCamera);
 
-    // Build tile-based dark & frozen Christmas village world
-    this.world = new World(this, this.particles);
+    // 2. Ground plane & world layout (creates arenas + baked compact ground map texture)
+    const initialLake = new Phaser.Geom.Ellipse(1930, 1620, 560, 290);
+    const initialTreePos = { x: WORLD_WIDTH / 2, y: 1020 };
+
+    this.particles = new ParticleManager(this, WORLD_WIDTH, WORLD_HEIGHT, this.rearCamera, null);
+    this.world = new World(this, this.particles, this.billboardRenderer);
     this.world.build();
 
-    // Pooled projectile manager for all characters and bosses (zero friendly fire)
-    this.projectiles = new ProjectileManager(this);
+    // Now that `world_ground_map` exists, spin up the perspective-mapped GroundPlane25D shader
+    this.groundPlane = new GroundPlane25D(
+      this,
+      WORLD_WIDTH,
+      WORLD_HEIGHT,
+      this.world.lakeRect || initialLake,
+      this.world.centralTreePos || initialTreePos
+    );
+    this.particles.groundPlane = this.groundPlane;
+    this.particles.createSnowfall();
 
-    // Create playable Santa in Central Plaza south of the Christmas Tree
+    // Monster-defeat XP & 6-level Oggy Power Evolution system
+    this.progression = new ProgressionManager({
+      onChange: (snap) => this.updateXpHud(snap),
+      onKill: (reward, powerScore) => {
+        const oggy = this.companions?.oggy;
+        if (oggy && this.particles) {
+          this.particles.spawnGroundWave(oggy.x, oggy.y, 72, 0x76e8ff, 340);
+          this.particles.spawnLightBurst(oggy.x, oggy.y, 0xffe49e, 10, 32);
+        }
+        this.showToast(`POWER INCREASED! (+${reward} XP · PWR ${powerScore})`);
+        audioManager.playPowerUpSfx();
+      },
+      onLevelUp: (level, abilityLabel) => {
+        const oggy = this.companions?.oggy;
+        if (oggy && this.particles) {
+          this.particles.spawnGroundWave(oggy.x, oggy.y, 135, 0xfff3c4, 600);
+          this.particles.spawnLightBurst(oggy.x, oggy.y, 0x52b8ff, 22, 42);
+        }
+        this.showToast(`LEVEL ${level} UNLOCKED: ${abilityLabel.toUpperCase()}!`);
+        audioManager.playPowerUpSfx();
+      },
+    });
+
+    // Dynamic weather manager (default: snowy Christmas village; press V to cycle snow / blizzard / sleet)
+    this.weather = new WeatherManager(this, {
+      world: this.world,
+      rearCamera: this.rearCamera,
+      groundPlane: this.groundPlane,
+      particles: this.particles,
+      mode: WEATHER_MODES.SNOW,
+    });
+    this.weatherKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.V);
+    this.weatherKey.on('down', () => {
+      if (this.isPaused || !this.weather) return;
+      const mode = this.weather.cycleMode();
+      this.showToast(`Weather: ${mode.replace('_', ' ').toUpperCase()}`);
+    });
+
+    // Snap camera behind Santa's spawn looking north toward the Central Christmas Tree & Castle!
+    this.rearCamera.snapTo(this.world.spawnPos.x, this.world.spawnPos.y);
+
+    // 3. Pooled 2.5D projectile manager (zero per-sprite postFX FBOs, zero friendly fire)
+    this.projectiles = new ProjectileManager(this, {
+      billboardRenderer: this.billboardRenderer,
+      rearCamera: this.rearCamera,
+      groundPlane: this.groundPlane,
+      particleManager: this.particles,
+    });
+
+    // 4. Playable Santa with multi-angle rear/front/side sprite & ground-plane raycast aiming
     this.santa = new Santa(this, this.world.spawnPos.x, this.world.spawnPos.y, {
       projectileManager: this.projectiles,
+      rearCamera: this.rearCamera,
+      billboardRenderer: this.billboardRenderer,
+      groundPlane: this.groundPlane,
+      particleManager: this.particles,
       onInteract: () => this.handleInteraction(),
       onHealthChange: (hearts, max) => this.updateHeartsHud(hearts, max),
       onCooldownChange: (state) => this.updateAbilityHud(state),
     });
 
-    // Oggy & Jack AI-controlled companions sharing one 100 HP health pool
+    // Oggy & Jack AI companions sharing one 100 HP pool
     this.companions = new CompanionManager(this, this.santa, this.world.obstacles, {
       projectileManager: this.projectiles,
+      billboardRenderer: this.billboardRenderer,
+      particleManager: this.particles,
+      groundPlane: this.groundPlane,
+      rearCamera: this.rearCamera,
       onHealthChange: (hp, maxHp, available) => this.updateCompanionHud(hp, maxHp, available),
       onStatusMessage: (msg) => this.showToast(msg),
     });
 
-    // Reusable combat collision & floating damage resolver
+    // Position the reusable rear-follow camera directly BEHIND Oggy looking forward!
+    this.cameraFollowMode = CAMERA_25D.followTarget || 'oggy';
+    const initialAnchor =
+      this.cameraFollowMode === 'oggy' && this.companions?.oggy
+        ? this.companions.oggy
+        : this.santa;
+    this.rearCamera.setTarget(initialAnchor);
+    this.rearCamera.snapTo(initialAnchor.x, initialAnchor.y, 0);
+
+    // Toggle camera follow target cleanly with C key (default: Oggy)
+    this.camToggleKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.C);
+    this.camToggleKey.on('down', () => {
+      if (this.isPaused || this.isCompletingMission || this.isDefeatTransitioning) return;
+      this.cameraFollowMode = this.cameraFollowMode === 'oggy' ? 'santa' : 'oggy';
+      this.showToast(
+        this.cameraFollowMode === 'oggy'
+          ? 'Camera: Following behind Oggy'
+          : 'Camera: Following behind Santa'
+      );
+    });
+
+    // 6. Combat collision & projected floating damage resolver
     this.combat = new CombatManager(
       this,
       this.projectiles,
@@ -110,13 +274,22 @@ export class GameScene extends Phaser.Scene {
       this.world.obstacles
     );
 
-    // Solid collisions with all buildings, trees, castle, and central tree trunk
     this.physics.add.collider(this.santa, this.world.obstacles);
 
-    // Respawning Frost Target crystals near the plaza so weapons & AI showcase right away
+    // Respawning 2.5D Frost Crystal practice targets near Central Plaza
     this.createPracticeTargets();
 
-    // Boss progression manager (first two randomized, Frozen Sky Dragon always final)
+    // Roaming fantasy village snow monsters (4 unique types with 6-state AI)
+    this.villageMonsters = spawnVillageMonsters(this, this.world, {
+      billboardRenderer: this.billboardRenderer,
+      projectileManager: this.projectiles,
+      groundPlane: this.groundPlane,
+      rearCamera: this.rearCamera,
+      particles: this.particles,
+      combat: this.combat,
+    });
+
+    // 7. Boss progression manager (strictly one boss at a time; Dragon always 3rd)
     this.bosses = new BossManager(
       this,
       this.world,
@@ -137,7 +310,7 @@ export class GameScene extends Phaser.Scene {
       }
     );
 
-    // Session mission objective tracker & hold-E star restoration ritual
+    // 8. Objective tracker & hold-E star purification ritual
     this.objectives = new ObjectiveManager(this.bosses.order);
     this.restoration = new RestorationManager(
       this,
@@ -148,42 +321,41 @@ export class GameScene extends Phaser.Scene {
       this.particles,
       {
         onObjectiveChange: () => {
-          this.updateObjectiveHud();
-          if (this.frozenAtmosphere && this.world) {
-            this.frozenAtmosphere.setAlpha(Math.max(0.08, 1 - this.world.restorationLevel * 0.92));
+          const level = this.world ? this.world.restorationLevel : 0;
+          this.horizon.setRestorationLevel(level);
+          this.groundPlane.setRestorationLevel(level);
+          this.lighting.setRestorationLevel(level);
+          this.billboardRenderer.setFogColor(
+            level > 0.45 ? CAMERA_25D.fogColorRestored : CAMERA_25D.fogColorFrozen
+          );
+          if (this.frozenAtmosphere) {
+            this.frozenAtmosphere.setAlpha(Math.max(0.08, 1 - level * 0.85));
           }
+          this.updateObjectiveHud();
         },
         onStatusMessage: (msg) => this.showToast(msg),
         onUniverseRestored: () => this.events.emit('christmas-universe-restored'),
       }
     );
 
-    // Smooth 2.5D angled camera follow clamped cleanly inside world boundaries
-    this.cameras.main.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    this.cameras.main.setZoom(1.1);
-    this.cameras.main.startFollow(this.santa, true, 0.08, 0.08, 0, 18);
-    if (this.renderer?.type === Phaser.WEBGL && this.cameras.main.postFX) {
-      this.cameras.main.postFX.addBloom(0xd8f3ff, 1, 1, 0.22, 1.14);
-    }
-
-    // Subtle dark frozen atmospheric tint locked to viewport
+    // 9. Lightweight screen-sized edge vignette (replaces 3200x3200 overdraw!)
     this.createFrozenAtmosphere();
 
-    // World-space floating interaction prompt
+    // Screen-space projected interaction prompt
     this.interactPrompt = this.add
       .text(0, 0, '', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '14px',
         fontStyle: 'bold',
         color: '#fff3c4',
-        backgroundColor: 'rgba(5, 18, 36, 0.9)',
+        backgroundColor: 'rgba(5, 18, 36, 0.92)',
         padding: { x: 10, y: 5 },
       })
       .setOrigin(0.5)
-      .setDepth(65)
+      .setDepth(68)
       .setVisible(false);
 
-    // Camera-locked HUD + mini-map + Objectives + Boss Health Bar + Mobile Controls
+    // 10. Non-overlapping HUD + Objective Panel + Boss Bar + Minimap + Gifts + Mobile Controls
     this.createHud();
     this.createObjectiveHud();
     this.createBossHud();
@@ -191,9 +363,20 @@ export class GameScene extends Phaser.Scene {
     this.createCollectibleGifts();
     this.createMobileControls();
 
+    // Initial projection sync so frame 1 is instantly composed
+    this.groundPlane.update(0, this.rearCamera);
+    this.horizon.update(0, this.rearCamera);
+    this.billboardRenderer.update();
+
+    this.onResizeHandler = () => {
+      this.drawFrozenVignette();
+      if (this.horizon) this.horizon.updateViewSize();
+    };
+    this.scale.on('resize', this.onResizeHandler);
+
     this.escKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
     this.escKey.on('down', () => {
-      if (!this.gameOverOverlay && !this.isCompletingMission) {
+      if (!this.isDefeatTransitioning && !this.isCompletingMission) {
         this.togglePause();
       }
     });
@@ -207,94 +390,184 @@ export class GameScene extends Phaser.Scene {
 
     this.events.once('santa-defeated', () => this.handleSantaDefeated());
     this.events.once('christmas-universe-restored', () => this.handleMissionComplete());
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      if (this.restoration) {
-        this.restoration.destroy();
-        this.restoration = null;
-      }
-      if (this.bosses) {
-        this.bosses.destroy();
-        this.bosses = null;
-      }
-      this.objectives = null;
-      if (this.companions) {
-        this.companions.destroy();
-        this.companions = null;
-      }
-      if (this.projectiles) {
-        this.projectiles.destroy();
-        this.projectiles = null;
-      }
-      if (this.particles) {
-        this.particles.destroy();
-        this.particles = null;
-      }
-      this.combat = null;
-      this.practiceTargets = [];
-      this.giftPickups = [];
-      this.santa = null;
-      this.world = null;
-      this.gameOverOverlay = null;
-      this.pauseOverlay = null;
-      this.mobileControls = null;
-      audioManager.stopVehicleAudio();
-      audioManager.resumeAll();
-    });
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.cleanup());
   }
 
   update(time, delta) {
     if (!this.santa || !this.world || this.isPaused) return;
+    const dtSec = Math.min(delta / 1000, 0.05);
 
-    if (!this.isCompletingMission && !this.gameOverOverlay) {
+    if (!this.isCompletingMission && !this.isDefeatTransitioning) {
       this.elapsedMs += delta;
       this.updateTimerHud();
     }
 
-    this.santa.update(time, delta);
-    this.checkGiftPickups();
+    // Clear dynamic ground-plane overlay once per frame before drawing rings/telegraphs/aim
+    this.groundPlane.overlay.clear();
 
-    // Advance pooled projectile lifetimes, trails, and spinning animations
+    // 1. Update simulation entities in ground-plane world coords (wx, wy)
+    this.santa.update(time, delta);
+    this.checkGiftPickups(time);
+
     if (this.projectiles) {
       this.projectiles.update(delta);
     }
 
-    // Update Oggy & Jack companion AI against active targets/enemies
+    const activeEnemies = this.combat ? this.combat.getActiveEnemies() : [];
     if (this.companions) {
-      this.companions.update(time, delta, this.combat ? this.combat.getActiveEnemies() : this.practiceTargets);
+      this.companions.update(time, delta, activeEnemies);
     }
 
-    // Update active boss encounter FSM (strictly one boss at a time)
     if (this.bosses) {
       this.bosses.update(time, delta);
     }
 
-    // Footprints in snow (or skating sparkles across the Frozen Lake)
-    const onIce = this.world.isOnFrozenLake(this.santa.x, this.santa.y + 24);
-    this.particles.updateFootprints(this.santa, delta, onIce);
+    if (this.villageMonsters && this.villageMonsters.length > 0) {
+      const targetForMobs = this.companions?.oggy?.active ? this.companions.oggy : this.santa;
+      for (let i = this.villageMonsters.length - 1; i >= 0; i -= 1) {
+        const mob = this.villageMonsters[i];
+        if (!mob || mob.isDead || !mob.active) {
+          this.villageMonsters.splice(i, 1);
+          continue;
+        }
+        mob.updateAI(time, delta, targetForMobs, this.world.obstacles);
+      }
+    }
 
-    // Update Christmas Star hold-E restoration system
+    // Footprints in snow (or skating sparkles across Frozen Ponds) trailing behind Oggy
+    const footActor = this.companions?.oggy?.active ? this.companions.oggy : this.santa;
+    const onIce = this.world.isOnFrozenLake(footActor.x, footActor.y + 12);
+    this.particles.updateFootprints(footActor, delta, onIce);
+    this.particles.update(delta);
+    if (this.weather) {
+      this.weather.update(time, delta);
+    }
+
+    // 2. Smooth rotatable third-person rear-follow camera behind Oggy (or configured target)
+    // Falls back gently to Santa only if Oggy is temporarily recovering (zero sudden jump!)
+    const activeBoss = this.bosses ? this.bosses.getActiveBoss() : null;
+    const oggyReady = Boolean(this.companions?.available && this.companions?.oggy?.active);
+    const followActor =
+      this.cameraFollowMode === 'oggy' && oggyReady ? this.companions.oggy : this.santa;
+    this.rearCamera.setTarget(followActor);
+    const targetVx = followActor.body?.velocity?.x ?? 0;
+    const targetVy = followActor.body?.velocity?.y ?? 0;
+    const targetHeading =
+      followActor === this.companions?.oggy ? followActor.headingAngle : null;
+
+    this.rearCamera.update(
+      dtSec,
+      followActor.x,
+      followActor.y,
+      targetVx,
+      targetVy,
+      targetHeading,
+      activeBoss
+    );
+
+    // 3. Render 2.5D perspective environment layers
+    this.horizon.update(time, this.rearCamera);
+    this.groundPlane.update(time, this.rearCamera);
+    this.world.update(time, delta, this.groundPlane, this.rearCamera);
+    this.billboardRenderer.update();
+
+    // 4. Update dynamic half-resolution lighting pass
+    this._lights.length = 0;
+    this.world.collectLights(this._lights);
+    // Santa's warm lantern
+    this._lights.push({
+      x: this.santa.x,
+      y: this.santa.y,
+      z: 36,
+      radius: 210,
+      color: 0xffdca0,
+      intensity: 0.92,
+    });
+    // Oggy frost aura & Jack cruiser headlights
+    if (this.companions?.available) {
+      if (this.companions.oggy?.active) {
+        this._lights.push({
+          x: this.companions.oggy.x,
+          y: this.companions.oggy.y,
+          z: 28,
+          radius: 130,
+          color: 0x76e1ff,
+          intensity: 0.56,
+        });
+      }
+      if (this.companions.jack?.active) {
+        const j = this.companions.jack;
+        this._lights.push({
+          x: j.x + Math.cos(j.headingAngle) * 72,
+          y: j.y + Math.sin(j.headingAngle) * 72,
+          z: 22,
+          radius: 175,
+          color: 0xffe8a6,
+          intensity: 0.68,
+        });
+      }
+    }
+    // Active boss elemental aura
+    if (activeBoss) {
+      this._lights.push({
+        x: activeBoss.x,
+        y: activeBoss.y,
+        z: (activeBoss.z ?? 0) + 46,
+        radius: 260,
+        color: activeBoss.accent,
+        intensity: 0.78,
+      });
+    }
+    this.lighting.update(this._lights);
+
+    // 5. Star restoration hold-E system & projected world prompts
     const nearStar = this.restoration ? this.restoration.update(time, delta) : null;
 
-    // Update nearby interactable prompt (prioritize Star restoration prompt)
     if (nearStar) {
       this.currentInteractable = null;
-      this.interactPrompt
-        .setText(this.restoration.getPromptForTarget(nearStar))
-        .setPosition(nearStar.x, nearStar.y - 54)
-        .setVisible(true);
+      const p = this.rearCamera.worldToScreen(
+        nearStar.x,
+        nearStar.y + 18,
+        nearStar.kind === 'central' ? 280 : 148,
+        this._projScratch
+      );
+      if (p.visible) {
+        this.interactPrompt
+          .setText(this.restoration.getPromptForTarget(nearStar))
+          .setPosition(
+            Phaser.Math.Clamp(p.sx, 160, p.sy < 155 ? GAME_WIDTH - 340 : GAME_WIDTH - 160),
+            Phaser.Math.Clamp(p.sy, 136, GAME_HEIGHT - 90)
+          )
+          .setVisible(true);
+      } else {
+        this.interactPrompt.setVisible(false);
+      }
     } else {
       this.currentInteractable = this.world.findNearestInteractable(this.santa.x, this.santa.y);
       if (this.currentInteractable && this.currentInteractable.kind === 'house') {
-        this.interactPrompt
-          .setText(this.currentInteractable.prompt)
-          .setPosition(this.currentInteractable.x, this.currentInteractable.y)
-          .setVisible(true);
+        const p = this.rearCamera.worldToScreen(
+          this.currentInteractable.x,
+          this.currentInteractable.y,
+          this.currentInteractable.z ?? 100,
+          this._projScratch
+        );
+        if (p.visible) {
+          this.interactPrompt
+            .setText(this.currentInteractable.prompt)
+            .setPosition(
+              Phaser.Math.Clamp(p.sx, 160, p.sy < 155 ? GAME_WIDTH - 340 : GAME_WIDTH - 160),
+              Phaser.Math.Clamp(p.sy, 136, GAME_HEIGHT - 90)
+            )
+            .setVisible(true);
+        } else {
+          this.interactPrompt.setVisible(false);
+        }
       } else {
         this.interactPrompt.setVisible(false);
       }
     }
 
-    // Update region indicator banner when entering a new area
+    // 6. Update region indicator banner when crossing zone borders
     const region = this.world.getRegionAt(this.santa.x, this.santa.y);
     if (region !== this.currentRegion) {
       this.currentRegion = region;
@@ -308,7 +581,6 @@ export class GameScene extends Phaser.Scene {
       });
     }
 
-    // Update Santa marker on mini-map
     this.updateMinimap();
   }
 
@@ -330,7 +602,6 @@ export class GameScene extends Phaser.Scene {
       message = `Gift delivered to ${this.currentInteractable.house.name}! Oggy & Jack are holding off the Dragon!`;
     }
 
-    // Mission checkpoint recovery for Oggy & Jack at Workshop/houses/tree
     if (
       this.companions &&
       !this.companions.available &&
@@ -350,41 +621,59 @@ export class GameScene extends Phaser.Scene {
       { x: 1725, y: 1090 },
     ];
     this.practiceTargets = [];
+    this.villageMonsters = [];
+    this.minimapVisible = true;
+    this.minimapGroup = null;
+    this.minimapMobDots = [];
+    this.minimapDirIndicator = null;
 
-    positions.forEach((pos) => {
-      const target = this.add
-        .image(pos.x, pos.y, 'sparkle_gold')
-        .setTint(0x4dff9e)
-        .setScale(1.45)
-        .setDepth(17);
+    positions.forEach((pos, idx) => {
+      const target = this.add.image(pos.x, pos.y, 'sparkle_gold').setVisible(false);
       this.physics.add.existing(target, true);
       target.maxHp = 120;
       target.hp = target.maxHp;
       target.isDead = false;
 
-      this.tweens.add({
-        targets: target,
-        angle: 360,
-        duration: 4200,
-        repeat: -1,
+      const proxy = this.add.image(0, 0, 'prop_target_crystal').setOrigin(0.5, 0.88);
+      const shadow = this.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      const halo = this.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0x36ffaa)
+        .setBlendMode(Phaser.BlendModes.ADD);
+
+      const entry = this.billboardRenderer.register({
+        sprite: proxy,
+        shadow,
+        halo,
+        getPos: () => ({
+          x: target.x,
+          y: target.y,
+          z: 18 + Math.sin(this.time.now * 0.0035 + idx * 2) * 8,
+          sortY: target.y,
+        }),
+        baseScale: 1.0,
+        shadowScaleX: 0.62,
+        shadowScaleY: 0.45,
+        haloScale: 1.15,
+        haloAlpha: 0.44,
+        haloOffsetY: -28,
+        isActive: () => !target.isDead,
       });
 
       target.takeDamage = (dmg) => {
         if (target.isDead) return;
         target.hp -= dmg;
-        target.setTint(0xffffff);
+        entry.baseTint = 0xffe49e;
         this.time.delayedCall(90, () => {
-          if (!target.isDead) target.setTint(0x4dff9e);
+          if (!target.isDead) entry.baseTint = 0xffffff;
         });
         if (target.hp <= 0) {
           target.isDead = true;
-          target.setVisible(false);
           target.body.enable = false;
-          this.particles.spawnLightBurst(target.x, target.y, 0x4dff9e, 14);
+          this.particles.spawnLightBurst(target.x, target.y, 0x4dff9e, 14, 34);
           this.time.delayedCall(3500, () => {
             target.hp = target.maxHp;
             target.isDead = false;
-            target.setVisible(true);
             target.body.enable = true;
           });
         }
@@ -396,16 +685,21 @@ export class GameScene extends Phaser.Scene {
   }
 
   createFrozenAtmosphere() {
-    // Cool midnight-blue frost vignette covering expanded viewports cleanly.
-    const vig = this.add.graphics().setScrollFactor(0).setDepth(58);
-    vig.fillStyle(0x030c1d, 0.14);
-    vig.fillRect(-400, -400, 3200, 3200);
+    this.frozenAtmosphere = this.add.graphics().setDepth(60);
+    this.drawFrozenVignette();
+  }
 
-    const vw = Math.max(GAME_WIDTH, this.scale.width || GAME_WIDTH);
-    const vh = Math.max(GAME_HEIGHT, this.scale.height || GAME_HEIGHT);
-    vig.lineStyle(46, 0x030a18, 0.34);
-    vig.strokeRect(0, 0, vw, vh);
-    this.frozenAtmosphere = vig;
+  drawFrozenVignette() {
+    if (!this.frozenAtmosphere) return;
+    const cam = this.cameras.main;
+    const vw = Math.max(GAME_WIDTH, Math.ceil(cam?.worldView?.width || GAME_WIDTH));
+    const vh = Math.max(GAME_HEIGHT, Math.ceil(cam?.worldView?.height || GAME_HEIGHT));
+    const left = GAME_WIDTH / 2 - vw / 2;
+    const top = GAME_HEIGHT / 2 - vh / 2;
+
+    this.frozenAtmosphere.clear();
+    this.frozenAtmosphere.lineStyle(44, 0x030a18, 0.36);
+    this.frozenAtmosphere.strokeRect(left, top, vw, vh);
   }
 
   createObjectiveHud() {
@@ -414,7 +708,7 @@ export class GameScene extends Phaser.Scene {
     const w = 286;
     const h = 62;
 
-    const bg = this.add.graphics().setScrollFactor(0).setDepth(79);
+    const bg = this.add.graphics().setDepth(79);
     bg.fillStyle(0x061529, 0.86);
     bg.fillRoundedRect(x - w, y, w, h, 10);
     bg.lineStyle(1.5, 0xf5c451, 0.58);
@@ -429,7 +723,6 @@ export class GameScene extends Phaser.Scene {
         letterSpacing: 1.5,
       })
       .setOrigin(0, 0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
     const descText = this.add
@@ -440,7 +733,6 @@ export class GameScene extends Phaser.Scene {
         wordWrap: { width: w - 24 },
       })
       .setOrigin(0, 0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
     this.objectiveHud = { countText, descText };
@@ -456,133 +748,157 @@ export class GameScene extends Phaser.Scene {
   }
 
   createHud() {
-    // Hearts (3-heart health)
+    // Top-left: Santa Hearts
     this.add
-      .text(28, 20, 'SANTA', {
+      .text(24, 18, 'SANTA', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '12px',
         fontStyle: 'bold',
         color: COLORS.goldLight,
         letterSpacing: 2.5,
       })
-      .setScrollFactor(0)
       .setDepth(80);
 
     this.heartIcons = [];
     for (let i = 0; i < 3; i += 1) {
       const heart = this.add
-        .text(28 + i * 36, 38, '♥', {
+        .text(24 + i * 34, 34, '♥', {
           fontFamily: 'Georgia, "Times New Roman", serif',
-          fontSize: '30px',
+          fontSize: '28px',
           color: '#ff4b5c',
           stroke: '#1e0810',
           strokeThickness: 4,
         })
-        .setScrollFactor(0)
         .setDepth(80);
       this.heartIcons.push(heart);
     }
 
-    // Starlight Nova cooldown bar
-    const barX = 160;
-    const barY = 46;
-    const barW = 168;
-    const barH = 12;
-    this.abilityBarBounds = { barX, barY, barW, barH };
-
-    this.abilityLabel = this.add
-      .text(barX, 22, 'STARLIGHT NOVA [SPACE]: READY', {
-        fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '11px',
-        fontStyle: 'bold',
-        color: COLORS.iceLight,
-        letterSpacing: 1.5,
-      })
-      .setScrollFactor(0)
-      .setDepth(80);
-
-    const frame = this.add.graphics().setScrollFactor(0).setDepth(79);
-    frame.fillStyle(0x061529, 0.88);
-    frame.fillRoundedRect(barX - 3, barY - 3, barW + 6, barH + 6, 7);
-    frame.lineStyle(1.5, 0x6cb5f5, 0.7);
-    frame.strokeRoundedRect(barX - 3, barY - 3, barW + 6, barH + 6, 7);
-
-    this.abilityBarFill = this.add.graphics().setScrollFactor(0).setDepth(80);
-
-    // Charged Snowball [Q] cooldown bar
-    const qX = 344;
-    const qY = 46;
-    const qW = 148;
-    const qH = 12;
-    this.chargedBarBounds = { qX, qY, qW, qH };
-
-    this.chargedLabel = this.add
-      .text(qX, 22, 'CHARGED [Q]: READY', {
-        fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '11px',
-        fontStyle: 'bold',
-        color: COLORS.iceLight,
-        letterSpacing: 1.5,
-      })
-      .setScrollFactor(0)
-      .setDepth(80);
-
-    const qFrame = this.add.graphics().setScrollFactor(0).setDepth(79);
-    qFrame.fillStyle(0x061529, 0.88);
-    qFrame.fillRoundedRect(qX - 3, qY - 3, qW + 6, qH + 6, 7);
-    qFrame.lineStyle(1.5, 0x6cb5f5, 0.7);
-    qFrame.strokeRoundedRect(qX - 3, qY - 3, qW + 6, qH + 6, 7);
-
-    this.chargedBarFill = this.add.graphics().setScrollFactor(0).setDepth(80);
-
-    // Shared Companion Health Bar (Oggy & Jack: 100 HP)
-    const compX = 28;
-    const compY = 92;
+    // Shared Companion Health Bar (Oggy & Jack: 100 HP) directly under hearts
+    const compX = 24;
+    const compY = 88;
     const compW = 212;
     const compH = 12;
     this.companionBarBounds = { compX, compY, compW, compH };
 
     this.companionHpText = this.add
-      .text(compX, 74, 'OGGY & JACK  ·  100 / 100 HP', {
+      .text(compX, 70, 'OGGY & JACK  ·  100 / 100 HP', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '11px',
         fontStyle: 'bold',
         color: '#9ee8ff',
         letterSpacing: 1.4,
       })
-      .setScrollFactor(0)
       .setDepth(80);
 
-    const compFrame = this.add.graphics().setScrollFactor(0).setDepth(79);
+    const compFrame = this.add.graphics().setDepth(79);
     compFrame.fillStyle(0x061529, 0.88);
     compFrame.fillRoundedRect(compX - 3, compY - 3, compW + 6, compH + 6, 7);
     compFrame.lineStyle(1.5, 0x5be3ff, 0.65);
     compFrame.strokeRoundedRect(compX - 3, compY - 3, compW + 6, compH + 6, 7);
 
-    this.companionBarFill = this.add.graphics().setScrollFactor(0).setDepth(80);
+    this.companionBarFill = this.add.graphics().setDepth(80);
     this.updateCompanionHud(100, 100, true);
 
-    // Top-center region banner
-    const bannerBg = this.add.graphics().setScrollFactor(0).setDepth(79);
-    bannerBg.fillStyle(0x06162b, 0.82);
-    bannerBg.fillRoundedRect(GAME_WIDTH / 2 - 140, 18, 280, 34, 17);
-    bannerBg.lineStyle(1.5, 0x6cb5f5, 0.55);
-    bannerBg.strokeRoundedRect(GAME_WIDTH / 2 - 140, 18, 280, 34, 17);
+    // XP Bar, Level indicator & Monster-defeat counter directly beneath Oggy HP
+    const xpX = 24;
+    const xpY = 124;
+    const xpW = 212;
+    const xpH = 8;
+    this.xpBarBounds = { xpX, xpY, xpW, xpH };
+
+    this.xpText = this.add
+      .text(xpX, 108, 'LV.1 SNOW BLAST · 0/80 XP · KILLS: 0', {
+        fontFamily: 'Georgia, "Times New Roman", serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#ffe49e',
+        letterSpacing: 1.1,
+      })
+      .setDepth(80);
+
+    const xpFrame = this.add.graphics().setDepth(79);
+    xpFrame.fillStyle(0x061529, 0.88);
+    xpFrame.fillRoundedRect(xpX - 2, xpY - 2, xpW + 4, xpH + 4, 5);
+    xpFrame.lineStyle(1, 0xf5c451, 0.6);
+    xpFrame.strokeRoundedRect(xpX - 2, xpY - 2, xpW + 4, xpH + 4, 5);
+
+    this.xpBarFill = this.add.graphics().setDepth(80);
+
+    // Bottom-left combat ability bars (spaced cleanly with zero text overlap)
+    const barX = 24;
+    const barY = GAME_HEIGHT - 64;
+    const barW = 166;
+    const barH = 12;
+    this.abilityBarBounds = { barX, barY, barW, barH };
+
+    const abilityBg = this.add.graphics().setDepth(79);
+    abilityBg.fillStyle(0x051326, 0.82);
+    abilityBg.fillRoundedRect(barX - 10, barY - 28, 372, 48, 10);
+    abilityBg.lineStyle(1.4, 0x6cb5f5, 0.55);
+    abilityBg.strokeRoundedRect(barX - 10, barY - 28, 372, 48, 10);
+
+    this.abilityLabel = this.add
+      .text(barX, barY - 18, 'NOVA [SPACE]: READY', {
+        fontFamily: 'Georgia, "Times New Roman", serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: COLORS.iceLight,
+        letterSpacing: 1.1,
+      })
+      .setDepth(80);
+
+    const frame = this.add.graphics().setDepth(79);
+    frame.fillStyle(0x061529, 0.88);
+    frame.fillRoundedRect(barX - 2, barY - 2, barW + 4, barH + 4, 6);
+    frame.lineStyle(1.2, 0x6cb5f5, 0.65);
+    frame.strokeRoundedRect(barX - 2, barY - 2, barW + 4, barH + 4, 6);
+
+    this.abilityBarFill = this.add.graphics().setDepth(80);
+
+    const qX = barX + barW + 28;
+    const qY = barY;
+    const qW = 158;
+    const qH = 12;
+    this.chargedBarBounds = { qX, qY, qW, qH };
+
+    this.chargedLabel = this.add
+      .text(qX, qY - 18, 'CHARGED [Q]: READY', {
+        fontFamily: 'Georgia, "Times New Roman", serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: COLORS.iceLight,
+        letterSpacing: 1.2,
+      })
+      .setDepth(80);
+
+    const qFrame = this.add.graphics().setDepth(79);
+    qFrame.fillStyle(0x061529, 0.88);
+    qFrame.fillRoundedRect(qX - 2, qY - 2, qW + 4, qH + 4, 6);
+    qFrame.lineStyle(1.2, 0x6cb5f5, 0.65);
+    qFrame.strokeRoundedRect(qX - 2, qY - 2, qW + 4, qH + 4, 6);
+
+    this.chargedBarFill = this.add.graphics().setDepth(80);
+
+    // Top-center region banner (clean open sky above boss bar!)
+    const bannerBg = this.add.graphics().setDepth(79);
+    bannerBg.fillStyle(0x06162b, 0.84);
+    bannerBg.fillRoundedRect(GAME_WIDTH / 2 - 144, 14, 288, 34, 17);
+    bannerBg.lineStyle(1.5, 0x6cb5f5, 0.58);
+    bannerBg.strokeRoundedRect(GAME_WIDTH / 2 - 144, 14, 288, 34, 17);
 
     this.regionText = this.add
-      .text(GAME_WIDTH / 2, 35, 'CENTRAL PLAZA', {
+      .text(GAME_WIDTH / 2, 31, 'CENTRAL PLAZA', {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '14px',
+        fontSize: '13px',
         fontStyle: 'bold',
         color: COLORS.goldLight,
         letterSpacing: 2.5,
       })
       .setOrigin(0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
     // Top-right Timer & Gift Counter badges
-    const statsBg = this.add.graphics().setScrollFactor(0).setDepth(79);
+    const statsBg = this.add.graphics().setDepth(79);
     statsBg.fillStyle(0x06162b, 0.86);
     statsBg.fillRoundedRect(GAME_WIDTH - 368, 20, 194, 36, 12);
     statsBg.lineStyle(1.5, 0x6cb5f5, 0.65);
@@ -597,7 +913,6 @@ export class GameScene extends Phaser.Scene {
         letterSpacing: 1.5,
       })
       .setOrigin(0, 0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
     this.giftText = this.add
@@ -609,11 +924,10 @@ export class GameScene extends Phaser.Scene {
         letterSpacing: 1,
       })
       .setOrigin(1, 0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
     // Top-right Pause button
-    const menuBtn = this.add.container(GAME_WIDTH - 92, 38).setScrollFactor(0).setDepth(80);
+    const menuBtn = this.add.container(GAME_WIDTH - 92, 38).setDepth(80);
     const bg = this.add.graphics();
     const drawMenu = (hovered) => {
       bg.clear();
@@ -647,23 +961,22 @@ export class GameScene extends Phaser.Scene {
     this.add
       .text(
         24,
-        GAME_HEIGHT - 22,
-        'WASD: Move · Mouse: Aim · Click: Snowball · Q: Charged Ball · SPACE: Nova · E: Interact',
+        GAME_HEIGHT - 20,
+        'WASD: Move · Mouse: Aim · Click: Snowball · Q: Charged · SPACE: Nova · E: Interact · C: Cam',
         {
           fontFamily: 'Georgia, "Times New Roman", serif',
-          fontSize: '13px',
+          fontSize: '12px',
           color: '#cde7ff',
           backgroundColor: 'rgba(4, 13, 29, 0.72)',
-          padding: { x: 12, y: 5 },
+          padding: { x: 10, y: 4 },
         }
       )
       .setOrigin(0, 0.5)
-      .setScrollFactor(0)
       .setDepth(80);
 
-    // Feedback toast message
+    // Feedback toast message below boss bar
     this.toastText = this.add
-      .text(GAME_WIDTH / 2, 134, '', {
+      .text(GAME_WIDTH / 2, 146, '', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '16px',
         fontStyle: 'bold',
@@ -672,7 +985,6 @@ export class GameScene extends Phaser.Scene {
         padding: { x: 16, y: 7 },
       })
       .setOrigin(0.5)
-      .setScrollFactor(0)
       .setDepth(85)
       .setAlpha(0);
   }
@@ -687,18 +999,45 @@ export class GameScene extends Phaser.Scene {
 
     this.minimapConfig = { mx, my, sx, sy };
 
-    const g = this.add.graphics().setScrollFactor(0).setDepth(79);
+    // Toggleable minimap container (press M to show/hide)
+    this.minimapGroup = this.add.container(0, 0).setDepth(79);
+    const mapToggle = this.add
+      .text(mx + mw, my - 14, '[M] HIDE', {
+        fontFamily: 'Georgia, "Times New Roman", serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#ffe49e',
+        backgroundColor: 'rgba(5, 19, 38, 0.85)',
+        padding: { x: 5, y: 2 },
+      })
+      .setOrigin(1, 0.5)
+      .setDepth(84)
+      .setInteractive({ useHandCursor: true });
+    const toggleMinimap = () => {
+      this.minimapVisible = !this.minimapVisible;
+      const vis = this.minimapVisible;
+      this.minimapGroup.setVisible(vis);
+      this.minimapSantaDot.setVisible(vis);
+      if (this.minimapDirIndicator) this.minimapDirIndicator.setVisible(vis);
+      if (!vis && this.minimapEnemyDot) this.minimapEnemyDot.setVisible(false);
+      if (!vis) this.minimapMobDots.forEach((d) => d.setVisible(false));
+      mapToggle.setText(vis ? '[M] HIDE' : '[M] MAP');
+    };
+    mapToggle.on('pointerdown', toggleMinimap);
+    this.minimapKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
+    this.minimapKey.on('down', toggleMinimap);
+
+    const g = this.add.graphics().setDepth(79);
     g.fillStyle(0x051326, 0.86);
     g.fillRoundedRect(mx - 4, my - 4, mw + 8, mh + 8, 8);
     g.lineStyle(1.5, 0x6cb5f5, 0.7);
     g.strokeRoundedRect(mx - 4, my - 4, mw + 8, mh + 8, 8);
+    this.minimapGroup.add(g);
 
-    // Simplified roads on minimap
     g.lineStyle(4, 0x2c527a, 0.85);
-    g.lineBetween(mx + WORLD_WIDTH / 2 * sx, my + 240 * sy, mx + WORLD_WIDTH / 2 * sx, my + 1880 * sy);
+    g.lineBetween(mx + (WORLD_WIDTH / 2) * sx, my + 240 * sy, mx + (WORLD_WIDTH / 2) * sx, my + 1880 * sy);
     g.lineBetween(mx + 340 * sx, my + 1088 * sy, mx + 2480 * sx, my + 1088 * sy);
 
-    // Frozen Lake marker
     g.fillStyle(0x4ea6dc, 0.72);
     g.fillEllipse(
       mx + this.world.lakeRect.x * sx,
@@ -707,7 +1046,6 @@ export class GameScene extends Phaser.Scene {
       this.world.lakeRect.height * sy
     );
 
-    // Central Tree marker
     g.fillStyle(0x40b878, 0.95);
     g.fillCircle(
       mx + this.world.centralTreePos.x * sx,
@@ -715,7 +1053,6 @@ export class GameScene extends Phaser.Scene {
       4.5
     );
 
-    // Three Corrupted Star Arena markers
     this.world.arenas.forEach((arena) => {
       g.lineStyle(1.5, arena.accent, 0.9);
       g.strokeCircle(mx + arena.x * sx, my + arena.y * sy, arena.radius * sx);
@@ -723,11 +1060,9 @@ export class GameScene extends Phaser.Scene {
       g.fillCircle(mx + arena.x * sx, my + arena.y * sy, 3);
     });
 
-    // Live pulsing target ring showing which boss arena is next
     this.minimapTargetRing = this.add
       .circle(0, 0, 9, 0xfff3c4, 0)
       .setStrokeStyle(2, 0xfff3c4, 0.95)
-      .setScrollFactor(0)
       .setDepth(82)
       .setVisible(false);
     this.tweens.add({
@@ -739,30 +1074,94 @@ export class GameScene extends Phaser.Scene {
       repeat: -1,
     });
 
-    // Live Santa indicator dot
+    // Blue marker for Oggy + direction indicator arrow synchronized with rear-follow camera yaw
     this.minimapSantaDot = this.add
-      .circle(mx + this.santa.x * sx, my + this.santa.y * sy, 4, 0xff4b5c, 1)
+      .circle(mx + this.santa.x * sx, my + this.santa.y * sy, 4.5, 0x36b5ff, 1)
       .setStrokeStyle(1.5, 0xffffff, 1)
-      .setScrollFactor(0)
-      .setDepth(81);
+      .setDepth(82);
+
+    this.minimapDirIndicator = this.add.graphics().setDepth(81);
+
+    // Live real-time enemy/boss tracking dot on minimap (red)
+    this.minimapEnemyDot = this.add
+      .circle(0, 0, 5, 0xff4b5c, 1)
+      .setStrokeStyle(1.5, 0xffffff, 1)
+      .setDepth(83)
+      .setVisible(false);
+
+    this.minimapMobDots = [];
+    for (let i = 0; i < 8; i += 1) {
+      this.minimapMobDots.push(
+        this.add.circle(0, 0, 3, 0xff4b5c, 0.92).setDepth(82).setVisible(false)
+      );
+    }
 
     this.add
-      .text(mx + mw / 2, my - 14, 'VILLAGE MAP', {
+      .text(mx, my - 14, 'VILLAGE MAP', {
         fontFamily: 'Georgia, "Times New Roman", serif',
         fontSize: '10px',
         fontStyle: 'bold',
         color: '#a9d6ff',
-        letterSpacing: 1.5,
+        letterSpacing: 1.2,
       })
-      .setOrigin(0.5)
-      .setScrollFactor(0)
+      .setOrigin(0, 0.5)
       .setDepth(80);
   }
 
   updateMinimap() {
-    if (!this.minimapSantaDot || !this.minimapConfig) return;
+    if (!this.minimapSantaDot || !this.minimapConfig || !this.minimapVisible) return;
     const { mx, my, sx, sy } = this.minimapConfig;
-    this.minimapSantaDot.setPosition(mx + this.santa.x * sx, my + this.santa.y * sy);
+    const playerRef = this.companions?.oggy?.active ? this.companions.oggy : this.santa;
+    const px = mx + playerRef.x * sx;
+    const py = my + playerRef.y * sy;
+    this.minimapSantaDot.setPosition(px, py);
+
+    // Player direction indicator synchronized with RearCamera25D forward vector
+    if (this.minimapDirIndicator && this.rearCamera) {
+      this.minimapDirIndicator.clear();
+      this.minimapDirIndicator.lineStyle(2, 0x7ce8ff, 0.95);
+      this.minimapDirIndicator.lineBetween(
+        px,
+        py,
+        px + this.rearCamera.fwdX * 11,
+        py + this.rearCamera.fwdY * 11
+      );
+    }
+
+    // Real-time roaming village monster markers (distinct color/size per enemy category!)
+    for (let i = 0; i < this.minimapMobDots.length; i += 1) {
+      const dot = this.minimapMobDots[i];
+      const mob = this.villageMonsters?.[i];
+      if (mob && mob.active && !mob.isDead) {
+        dot
+          .setPosition(mx + mob.x * sx, my + mob.y * sy)
+          .setFillStyle(mob.mapColor ?? 0xff4b5c, 1)
+          .setRadius(mob.mapRadius ?? 3)
+          .setVisible(true);
+      } else {
+        dot.setVisible(false);
+      }
+    }
+
+    // Real-time boss tracker dot (distinct color per boss category)
+    if (this.minimapEnemyDot && this.bosses) {
+      const boss = this.bosses.getActiveBoss();
+      if (boss && boss.active && !boss.isDead) {
+        const bossCol =
+          boss.bossId === 'frozen_sky_dragon'
+            ? 0xff3b6b
+            : boss.bossId === 'ice_spinosaurus'
+              ? 0x8be2ff
+              : 0x36ffaa;
+        this.minimapEnemyDot
+          .setPosition(mx + boss.x * sx, my + boss.y * sy)
+          .setFillStyle(bossCol, 1)
+          .setRadius(boss.bossId === 'frozen_sky_dragon' ? 6.2 : 5.2)
+          .setVisible(true);
+      } else {
+        this.minimapEnemyDot.setVisible(false);
+      }
+    }
 
     if (this.minimapTargetRing && this.bosses && this.objectives) {
       if (this.objectives.isCentralStarUnlocked() && !this.objectives.centralStarRestored) {
@@ -790,23 +1189,23 @@ export class GameScene extends Phaser.Scene {
   }
 
   createBossHud() {
-    const barW = 540;
-    const barH = 18;
+    const barW = 480;
+    const barH = 16;
     const cx = GAME_WIDTH / 2;
-    const topY = 84;
+    const topY = 88; // Cleanly below top-center region banner (y=14..48) with zero overlap!
 
-    const root = this.add.container(0, 0).setScrollFactor(0).setDepth(90).setVisible(false);
+    const root = this.add.container(0, 0).setDepth(90).setVisible(false);
 
     const frame = this.add.graphics();
     frame.fillStyle(0x051120, 0.92);
-    frame.fillRoundedRect(cx - barW / 2 - 12, topY - 26, barW + 24, barH + 40, 12);
+    frame.fillRoundedRect(cx - barW / 2 - 12, topY - 26, barW + 24, barH + 38, 12);
     frame.lineStyle(2, 0x6cb5f5, 0.78);
-    frame.strokeRoundedRect(cx - barW / 2 - 12, topY - 26, barW + 24, barH + 40, 12);
+    frame.strokeRoundedRect(cx - barW / 2 - 12, topY - 26, barW + 24, barH + 38, 12);
 
     const nameText = this.add
       .text(cx - barW / 2, topY - 12, '', {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '14px',
+        fontSize: '13px',
         fontStyle: 'bold',
         color: COLORS.goldLight,
         letterSpacing: 2,
@@ -816,7 +1215,7 @@ export class GameScene extends Phaser.Scene {
     const hpText = this.add
       .text(cx + barW / 2, topY - 12, '', {
         fontFamily: 'Georgia, "Times New Roman", serif',
-        fontSize: '13px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#dff4ff',
       })
@@ -852,13 +1251,6 @@ export class GameScene extends Phaser.Scene {
     const label = info.status ? `${info.name}  [${info.status}]` : info.name;
     nameText.setText(label);
     hpText.setText(`${Math.ceil(info.hp)} / ${info.maxHp}`);
-  }
-
-  onAllBossesDefeated() {
-    if (this.world) {
-      this.world.setRestorationLevel(1);
-    }
-    this.showToast('All three Frozen Monsters defeated! The village lights return!');
   }
 
   handleMissionComplete() {
@@ -909,6 +1301,19 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  updateXpHud(snap) {
+    if (!this.xpText || !this.xpBarFill || !this.xpBarBounds || !snap) return;
+    const { xpX, xpY, xpW, xpH } = this.xpBarBounds;
+    this.xpBarFill.clear();
+    if (snap.ratio > 0) {
+      this.xpBarFill.fillStyle(0xf5c451, 0.95);
+      this.xpBarFill.fillRoundedRect(xpX, xpY, Math.max(4, xpW * snap.ratio), xpH, 4);
+    }
+    this.xpText.setText(
+      `LV.${snap.level} ${snap.abilityLabel.toUpperCase()} · ${snap.xp}/${snap.nextXp} XP · KILLS: ${snap.monstersDefeated}`
+    );
+  }
+
   updateHeartsHud(hearts) {
     this.heartIcons.forEach((icon, i) => {
       const filled = i < hearts;
@@ -939,57 +1344,66 @@ export class GameScene extends Phaser.Scene {
 
     this.companionHpText.setText(
       available
-        ? `OGGY & JACK  ·  ${Math.round(hp)} / ${maxHp} HP`
-        : 'OGGY & JACK  ·  RECOVERING (CHECKPOINT)'
+        ? `OGGY  ·  ${Math.round(hp)} / ${maxHp} HP`
+        : 'OGGY  ·  RECOVERING (CHECKPOINT)'
     );
     this.companionHpText.setColor(available ? '#9ee8ff' : '#ff9ca6');
   }
 
   updateAbilityHud({ abilityRatio, abilityRemainingSec, chargedRatio, chargedRemainingSec }) {
-    const { barX, barY, barW, barH } = this.abilityBarBounds;
-    const ratio = Phaser.Math.Clamp(abilityRatio, 0, 1);
-
-    this.abilityBarFill.clear();
-    if (ratio > 0) {
-      this.abilityBarFill.fillGradientStyle(
-        ratio >= 1 ? 0xf5c451 : 0x5ab2ff,
-        ratio >= 1 ? 0xfff3c4 : 0x99ecff,
-        ratio >= 1 ? 0xd99b26 : 0x2c78b8,
-        ratio >= 1 ? 0xf5c451 : 0x5ab2ff,
-        1
-      );
-      this.abilityBarFill.fillRoundedRect(barX, barY, Math.max(6, barW * ratio), barH, 5);
-    }
-
-    this.abilityLabel.setText(
-      ratio >= 1
-        ? 'STARLIGHT NOVA [SPACE]: READY'
-        : `STARLIGHT NOVA: ${abilityRemainingSec.toFixed(1)}s`
-    );
-
-    if (this.chargedBarFill && this.chargedBarBounds && chargedRatio !== undefined) {
-      const { qX, qY, qW, qH } = this.chargedBarBounds;
-      const qRatio = Phaser.Math.Clamp(chargedRatio, 0, 1);
-      this.chargedBarFill.clear();
-      if (qRatio > 0) {
-        this.chargedBarFill.fillGradientStyle(
-          qRatio >= 1 ? 0x7effc6 : 0x4ca3e0,
-          qRatio >= 1 ? 0xfff3c4 : 0x99ecff,
-          qRatio >= 1 ? 0x2eb88a : 0x236396,
-          qRatio >= 1 ? 0x7effc6 : 0x4ca3e0,
+    // Dirty-check HUD fills to eliminate per-frame Graphics clear/fill overhead!
+    const aKey = `${Math.round(abilityRatio * 100)}_${abilityRemainingSec.toFixed(1)}`;
+    if (aKey !== this._lastAbilityKey) {
+      this._lastAbilityKey = aKey;
+      const { barX, barY, barW, barH } = this.abilityBarBounds;
+      const ratio = Phaser.Math.Clamp(abilityRatio, 0, 1);
+      this.abilityBarFill.clear();
+      if (ratio > 0) {
+        this.abilityBarFill.fillGradientStyle(
+          ratio >= 1 ? 0xf5c451 : 0x5ab2ff,
+          ratio >= 1 ? 0xfff3c4 : 0x99ecff,
+          ratio >= 1 ? 0xd99b26 : 0x2c78b8,
+          ratio >= 1 ? 0xf5c451 : 0x5ab2ff,
           1
         );
-        this.chargedBarFill.fillRoundedRect(qX, qY, Math.max(6, qW * qRatio), qH, 5);
+        this.abilityBarFill.fillRoundedRect(barX, barY, Math.max(6, barW * ratio), barH, 5);
       }
-      this.chargedLabel.setText(
-        qRatio >= 1 ? 'CHARGED [Q]: READY' : `CHARGED [Q]: ${chargedRemainingSec.toFixed(1)}s`
+      this.abilityLabel.setText(
+        ratio >= 1
+          ? 'NOVA [SPACE]: READY'
+          : `NOVA [SPACE]: ${abilityRemainingSec.toFixed(1)}s`
       );
+    }
+
+    if (this.chargedBarFill && this.chargedBarBounds && chargedRatio !== undefined) {
+      const qKey = `${Math.round(chargedRatio * 100)}_${chargedRemainingSec.toFixed(1)}`;
+      if (qKey !== this._lastChargedKey) {
+        this._lastChargedKey = qKey;
+        const { qX, qY, qW, qH } = this.chargedBarBounds;
+        const qRatio = Phaser.Math.Clamp(chargedRatio, 0, 1);
+        this.chargedBarFill.clear();
+        if (qRatio > 0) {
+          this.chargedBarFill.fillGradientStyle(
+            qRatio >= 1 ? 0x7effc6 : 0x4ca3e0,
+            qRatio >= 1 ? 0xfff3c4 : 0x99ecff,
+            qRatio >= 1 ? 0x2eb88a : 0x236396,
+            qRatio >= 1 ? 0x7effc6 : 0x4ca3e0,
+            1
+          );
+          this.chargedBarFill.fillRoundedRect(qX, qY, Math.max(6, qW * qRatio), qH, 5);
+        }
+        this.chargedLabel.setText(
+          qRatio >= 1 ? 'CHARGED [Q]: READY' : `CHARGED [Q]: ${chargedRemainingSec.toFixed(1)}s`
+        );
+      }
     }
   }
 
   updateTimerHud() {
     if (!this.timerText) return;
     const totalSec = Math.floor(this.elapsedMs / 1000);
+    if (totalSec === this._lastTimerSec) return;
+    this._lastTimerSec = totalSec;
     const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
     const secs = String(totalSec % 60).padStart(2, '0');
     this.timerText.setText(`${mins}:${secs}`);
@@ -1003,46 +1417,77 @@ export class GameScene extends Phaser.Scene {
       { x: 1840, y: 1460 },
       { x: 1400, y: 780 },
     ];
-    const colors = [0xff5e6c, 0x36e6ff, 0xf5c451, 0x7dffb0, 0xd88cff];
 
     giftSpots.forEach((spot, idx) => {
-      const container = this.add.container(spot.x, spot.y).setDepth(19);
-      const glow = this.add.circle(0, 0, 20, 0xf5c451, 0.24);
-      const box = this.add
-        .rectangle(0, 0, 22, 20, colors[idx % colors.length])
-        .setStrokeStyle(2, 0xfff3c4, 0.95);
-      const ribbonV = this.add.rectangle(0, 0, 4, 20, 0xfff3c4, 0.95);
-      const ribbonH = this.add.rectangle(0, 0, 22, 4, 0xfff3c4, 0.95);
-      container.add([glow, box, ribbonV, ribbonH]);
+      const sprite = this.add.image(0, 0, `prop_gift_${idx % 5}`).setOrigin(0.5, 0.9);
+      const shadow = this.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      const halo = this.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0xf5c451)
+        .setBlendMode(Phaser.BlendModes.ADD);
 
-      this.tweens.add({
-        targets: container,
-        y: spot.y - 6,
-        duration: 1100 + idx * 90,
-        yoyo: true,
-        repeat: -1,
-        ease: 'Sine.easeInOut',
+      const giftObj = {
+        x: spot.x,
+        y: spot.y,
+        sprite,
+        collected: false,
+        entry: null,
+        phase: idx * 1.1,
+      };
+
+      giftObj.entry = this.billboardRenderer.register({
+        sprite,
+        shadow,
+        halo,
+        getPos: () => ({
+          x: giftObj.x,
+          y: giftObj.y,
+          z: 8 + Math.abs(Math.sin(this.time.now * 0.0028 + giftObj.phase)) * 12,
+          sortY: giftObj.y,
+        }),
+        baseScale: 0.95,
+        shadowScaleX: 0.52,
+        shadowScaleY: 0.42,
+        haloScale: 1.0,
+        haloAlpha: 0.46,
+        haloOffsetY: -18,
+        applyFogTint: false,
+        isActive: () => !giftObj.collected,
       });
 
-      this.giftPickups.push({ x: spot.x, y: spot.y, container, collected: false });
+      this.giftPickups.push(giftObj);
     });
   }
 
-  checkGiftPickups() {
+  checkGiftPickups(timeMs) {
     if (!this.santa || this.giftPickups.length === 0) return;
     this.giftPickups.forEach((gift) => {
       if (gift.collected) return;
-      if (Phaser.Math.Distance.Between(this.santa.x, this.santa.y, gift.x, gift.y) <= 44) {
+      // Subtle golden ground beacon beneath each hidden gift
+      const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.004 + gift.phase);
+      this.groundPlane.drawGroundRing(
+        this.rearCamera,
+        gift.x,
+        gift.y,
+        24 + pulse * 8,
+        2,
+        0xf5c451,
+        0.45 + pulse * 0.25,
+        0.06,
+        16
+      );
+
+      if (Phaser.Math.Distance.Between(this.santa.x, this.santa.y, gift.x, gift.y) <= 46) {
         gift.collected = true;
-        gift.container.destroy();
+        this.billboardRenderer.unregister(gift.entry);
+        gift.sprite.destroy();
         this.giftsCollected += 1;
         if (this.giftText) {
           this.giftText.setText(`GIFTS: ${this.giftsCollected}/${this.totalGifts}`);
         }
         audioManager.playGiftCollectSfx();
-        if (this.particles) {
-          this.particles.spawnLightBurst(gift.x, gift.y, 0xfff3c4, 18);
-        }
+        this.particles.spawnGroundWave(gift.x, gift.y, 76, 0xfff3c4, 380);
+        this.particles.spawnLightBurst(gift.x, gift.y, 0xfff3c4, 16, 30);
         this.showToast(`Christmas Gift Collected! (${this.giftsCollected}/${this.totalGifts})`);
       }
     });
@@ -1061,11 +1506,12 @@ export class GameScene extends Phaser.Scene {
     this.isPaused = true;
     this.physics.world.pause();
     this.time.paused = true;
+    this.tweens.pauseAll();
     audioManager.pauseAll();
 
-    const root = this.add.container(0, 0).setScrollFactor(0).setDepth(130);
+    const root = this.add.container(0, 0).setDepth(130);
     root.add(
-      this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x020812, 0.72)
+      this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH + 600, GAME_HEIGHT + 600, 0x020812, 0.72)
     );
 
     const panelW = 460;
@@ -1173,6 +1619,7 @@ export class GameScene extends Phaser.Scene {
     this.isPaused = false;
     this.physics.world.resume();
     this.time.paused = false;
+    this.tweens.resumeAll();
     audioManager.resumeAll();
     if (this.pauseOverlay) {
       this.pauseOverlay.destroy(true);
@@ -1188,11 +1635,10 @@ export class GameScene extends Phaser.Scene {
     if (!isTouchDevice || !this.santa) return;
 
     this.santa.touchInput.active = true;
-    const root = this.add.container(0, 0).setScrollFactor(0).setDepth(95);
+    const root = this.add.container(0, 0).setDepth(95);
 
-    // Left Virtual Joystick
     const joyBaseX = 124;
-    const joyBaseY = GAME_HEIGHT - 124;
+    const joyBaseY = GAME_HEIGHT - 144;
     const joyRadius = 56;
     const joyRing = this.add
       .circle(joyBaseX, joyBaseY, joyRadius, 0x061529, 0.55)
@@ -1206,8 +1652,9 @@ export class GameScene extends Phaser.Scene {
 
     let joyPointerId = null;
     const updateJoystick = (p) => {
-      const dx = p.x - joyBaseX;
-      const dy = p.y - joyBaseY;
+      const pt = this.cameras.main.getWorldPoint(p.x, p.y);
+      const dx = pt.x - joyBaseX;
+      const dy = pt.y - joyBaseY;
       const dist = Math.hypot(dx, dy);
       const clamped = Math.min(dist, joyRadius);
       const angle = Math.atan2(dy, dx);
@@ -1244,7 +1691,6 @@ export class GameScene extends Phaser.Scene {
 
     root.add([joyRing, joyKnob, joyZone]);
 
-    // Right Action Buttons
     const addTouchBtn = (bx, by, r, label, color, onDown, onUp) => {
       const circle = this.add.circle(bx, by, r, 0x061529, 0.72).setStrokeStyle(2.5, color, 0.9);
       const txt = this.add
@@ -1271,8 +1717,8 @@ export class GameScene extends Phaser.Scene {
 
     addTouchBtn(
       GAME_WIDTH - 96,
-      GAME_HEIGHT - 104,
-      38,
+      GAME_HEIGHT - 168,
+      36,
       'FIRE',
       0xf5c451,
       () => {
@@ -1283,16 +1729,16 @@ export class GameScene extends Phaser.Scene {
         this.santa.touchInput.attackHeld = false;
       }
     );
-    addTouchBtn(GAME_WIDTH - 186, GAME_HEIGHT - 84, 28, 'NOVA', 0x5be3ff, () => {
+    addTouchBtn(GAME_WIDTH - 184, GAME_HEIGHT - 156, 26, 'NOVA', 0x5be3ff, () => {
       this.santa.tryMagicalAbility();
     });
-    addTouchBtn(GAME_WIDTH - 178, GAME_HEIGHT - 166, 28, 'Q', 0x7effc6, () => {
+    addTouchBtn(GAME_WIDTH - 178, GAME_HEIGHT - 230, 26, 'Q', 0x7effc6, () => {
       this.santa.tryChargedSnowball();
     });
     addTouchBtn(
       GAME_WIDTH - 92,
-      GAME_HEIGHT - 192,
-      28,
+      GAME_HEIGHT - 246,
+      26,
       'USE',
       0xfff3c4,
       () => {
@@ -1320,8 +1766,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   handleSantaDefeated() {
-    if (this.isCompletingMission || this.gameOverOverlay) return;
-    this.gameOverOverlay = true;
+    if (this.isCompletingMission || this.isDefeatTransitioning) return;
+    this.isDefeatTransitioning = true;
     audioManager.stopVehicleAudio();
     audioManager.playMonsterVictory();
 
@@ -1336,6 +1782,7 @@ export class GameScene extends Phaser.Scene {
     if (this.santa?.body) {
       this.santa.body.setVelocity(0, 0);
     }
+    this.rearCamera.addShake(0.012, 0.4);
 
     this.time.delayedCall(900, () => {
       if (!this.scene?.isActive()) return;
@@ -1353,76 +1800,115 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  showDefeatedOverlay() {
-    if (this.gameOverOverlay) return;
-    const root = this.add.container(0, 0).setScrollFactor(0).setDepth(120);
-    root.add(
-      this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x020812, 0.76)
-    );
-    root.add(
-      this.add
-        .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 86, 'SANTA HAS FALLEN', {
-          fontFamily: 'Georgia, "Times New Roman", serif',
-          fontSize: '42px',
-          fontStyle: 'bold',
-          color: COLORS.goldLight,
-          letterSpacing: 4,
-        })
-        .setOrigin(0.5)
-    );
-
-    const totalSec = Math.floor(this.elapsedMs / 1000);
-    const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
-    const secs = String(totalSec % 60).padStart(2, '0');
-    const stars = this.objectives ? this.objectives.getRestoredCount() : 0;
-
-    root.add(
-      this.add
-        .text(
-          GAME_WIDTH / 2,
-          GAME_HEIGHT / 2 - 22,
-          `Time: ${mins}:${secs}  ·  Stars Restored: ${stars} / 3  ·  Gifts: ${this.giftsCollected} / ${this.totalGifts}`,
-          {
-            fontFamily: 'Georgia, "Times New Roman", serif',
-            fontSize: '16px',
-            color: COLORS.iceLight,
-          }
-        )
-        .setOrigin(0.5)
-    );
-
-    const addEndBtn = (x, label, border, onClick) => {
-      const btn = this.add.container(x, GAME_HEIGHT / 2 + 54);
-      const bg = this.add.graphics();
-      bg.fillStyle(0x1e4a75, 0.96);
-      bg.fillRoundedRect(-110, -24, 220, 48, 12);
-      bg.lineStyle(2, border, 0.95);
-      bg.strokeRoundedRect(-110, -24, 220, 48, 12);
-      const txt = this.add
-        .text(0, 0, label, {
-          fontFamily: 'Georgia, "Times New Roman", serif',
-          fontSize: '17px',
-          fontStyle: 'bold',
-          color: '#ffffff',
-          letterSpacing: 2,
-        })
-        .setOrigin(0.5);
-      const hit = this.add
-        .rectangle(0, 0, 220, 48, 0xffffff, 0)
-        .setInteractive({ useHandCursor: true });
-      hit.on('pointerdown', () => {
-        audioManager.playClick();
-        onClick();
-      });
-      btn.add([bg, txt, hit]);
-      root.add(btn);
-    };
-
-    addEndBtn(GAME_WIDTH / 2 - 125, 'TRY AGAIN', 0xf5c451, () => this.scene.restart());
-    addEndBtn(GAME_WIDTH / 2 + 125, 'MAIN MENU', 0x76b8f5, () =>
-      this.scene.start(SCENE_KEYS.MENU)
-    );
-
-    this.gameOverOverlay = root;
+  cleanup() {
+    if (this.onResizeHandler) {
+      this.scale.off('resize', this.onResizeHandler);
+      this.onResizeHandler = null;
+    }
+    if (this.escKey) {
+      this.escKey.removeAllListeners();
+      this.escKey = null;
+    }
+    if (this.camToggleKey) {
+      this.camToggleKey.removeAllListeners();
+      this.camToggleKey = null;
+    }
+    if (this.weatherKey) {
+      this.weatherKey.removeAllListeners();
+      this.weatherKey = null;
+    }
+    if (this.minimapKey) {
+      this.minimapKey.removeAllListeners();
+      this.minimapKey = null;
+    }
+    this.villageMonsters = [];
+    if (this.weather) {
+      this.weather.destroy();
+      this.weather = null;
+    }
+    if (this.restoration) {
+      this.restoration.destroy();
+      this.restoration = null;
+    }
+    if (this.bosses) {
+      this.bosses.destroy();
+      this.bosses = null;
+    }
+    this.objectives = null;
+    if (this.companions) {
+      this.companions.destroy();
+      this.companions = null;
+    }
+    if (this.projectiles) {
+      this.projectiles.destroy();
+      this.projectiles = null;
+    }
+    if (this.particles) {
+      this.particles.destroy();
+      this.particles = null;
+    }
+    if (this.lighting) {
+      this.lighting.destroy();
+      this.lighting = null;
+    }
+    if (this.billboardRenderer) {
+      this.billboardRenderer.destroy();
+      this.billboardRenderer = null;
+    }
+    if (this.groundPlane) {
+      this.groundPlane.destroy();
+      this.groundPlane = null;
+    }
+    if (this.horizon) {
+      this.horizon.destroy();
+      this.horizon = null;
+    }
+    if (this.interactPrompt) {
+      this.interactPrompt.destroy();
+      this.interactPrompt = null;
+    }
+    if (this.frozenAtmosphere) {
+      this.frozenAtmosphere.destroy();
+      this.frozenAtmosphere = null;
+    }
+    this.combat = null;
+    this.practiceTargets = [];
+    this.villageMonsters = [];
+    this.minimapVisible = true;
+    this.minimapGroup = null;
+    this.minimapMobDots = [];
+    this.minimapDirIndicator = null;
+    this.giftPickups = [];
+    this.santa = null;
+    this.world = null;
+    this.rearCamera = null;
+    this.pauseOverlay = null;
+    this.mobileControls = null;
+    this.heartIcons = [];
+    this.abilityBarFill = null;
+    this.abilityLabel = null;
+    this.chargedBarFill = null;
+    this.chargedLabel = null;
+    this.companionBarFill = null;
+    this.companionHpText = null;
+    this.xpBarFill = null;
+    this.xpText = null;
+    this.objectiveHud = null;
+    this.bossHud = null;
+    this.toastText = null;
+    this.regionText = null;
+    this.timerText = null;
+    this.giftText = null;
+    this.minimapSantaDot = null;
+    this.minimapEnemyDot = null;
+    this.minimapTargetRing = null;
+    this.minimapDirIndicator = null;
+    this.minimapMobDots = [];
+    this.minimapGroup = null;
+    this.minimapConfig = null;
+    this.isPaused = false;
+    this.tweens.resumeAll();
+    audioManager.stopVehicleAudio();
+    audioManager.resumeAll();
   }
 }

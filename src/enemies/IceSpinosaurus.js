@@ -45,11 +45,24 @@ export class IceSpinosaurus extends Boss {
     for (let i = this.hazardPools.length - 1; i >= 0; i -= 1) {
       const pool = this.hazardPools[i];
       pool.lifeMs -= deltaMs;
+      if (this.groundPlane && this.rearCamera) {
+        const pulse = 0.5 + 0.5 * Math.sin(time * 0.008 + i);
+        this.groundPlane.drawGroundRing(
+          this.rearCamera,
+          pool.x,
+          pool.y,
+          pool.radius,
+          3,
+          0x52e8ff,
+          0.72 + pulse * 0.22,
+          0.2 + pulse * 0.08
+        );
+      }
       if (canPulse && santa && santa.active) {
         this.manager.combat.resolveAreaImpact(pool.x, pool.y, 1, 10, pool.radius);
       }
       if (pool.lifeMs <= 0) {
-        pool.gfx.destroy();
+        if (pool.gfx) pool.gfx.destroy();
         this.hazardPools.splice(i, 1);
       }
     }
@@ -147,8 +160,9 @@ export class IceSpinosaurus extends Boss {
       const py = santa && i === 0 ? santa.y : this.arena.y + Math.sin(a) * 115;
       const r = 64;
 
-      const gfx = this.scene.add.circle(px, py, r, 0x36e6ff, 0.2).setDepth(5);
-      gfx.setStrokeStyle(3, 0x99faff, 0.85);
+      const gfx = this.groundPlane
+        ? null
+        : this.scene.add.circle(px, py, r, 0x36e6ff, 0.2).setDepth(5).setStrokeStyle(3, 0x99faff, 0.85);
       this.hazardPools.push({ x: px, y: py, radius: r, lifeMs: 6000, gfx });
     }
 
@@ -159,7 +173,7 @@ export class IceSpinosaurus extends Boss {
   }
 
   defeat() {
-    this.hazardPools.forEach((pool) => pool.gfx.destroy());
+    this.hazardPools.forEach((pool) => pool.gfx && pool.gfx.destroy());
     this.hazardPools = [];
     super.defeat();
   }

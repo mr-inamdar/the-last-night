@@ -24,7 +24,7 @@ const game = new Phaser.Game(config);
 const centerStageScenes = () => {
   if (!game || !game.scene) return;
   game.scene.getScenes(true).forEach((scene) => {
-    if (scene.scene.key !== SCENE_KEYS.GAME && scene.cameras?.main) {
+    if (scene.cameras?.main) {
       scene.cameras.main.centerOn(GAME_WIDTH / 2, GAME_HEIGHT / 2);
     }
   });
@@ -34,14 +34,28 @@ game.scale.on('resize', () => {
   centerStageScenes();
 });
 
-game.events.on('step', () => {
-  centerStageScenes();
-});
+// Center active scenes once per scene create/start instead of every frame.
+const origStart = game.scene.start.bind(game.scene);
+game.scene.start = (...args) => {
+  const res = origStart(...args);
+  requestAnimationFrame(centerStageScenes);
+  return res;
+};
 
+// Suppress unused import warning when SCENE_KEYS is referenced by other modules.
+void SCENE_KEYS;
+
+let resizeTimer = null;
 window.addEventListener('resize', () => {
-  if (game && game.scale) {
-    game.scale.refresh();
-  }
+  if (resizeTimer) window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(() => {
+    if (game && game.scale) {
+      game.scale.getParentBounds();
+      game.scale.updateBounds();
+      game.scale.refresh();
+      centerStageScenes();
+    }
+  }, 60);
 });
 
 export default game;

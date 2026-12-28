@@ -216,7 +216,7 @@ export function ensureJackTextures(scene) {
  * magical snow shells, and uses a periodic turbo speed boost.
  */
 export class Jack extends Phaser.Physics.Arcade.Sprite {
-  constructor(scene, x, y, manager, projectileGroup, projectileManager = null) {
+  constructor(scene, x, y, manager, projectileGroup, projectileManager = null, renderOpts = {}) {
     ensureJackTextures(scene);
     super(scene, x, y, JACK_KEY, 0);
 
@@ -226,14 +226,50 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
     this.manager = manager;
     this.projectiles = projectileGroup;
     this.projectileManager = projectileManager;
+    this.billboardRenderer = renderOpts.billboardRenderer ?? null;
+    this.particleManager = renderOpts.particleManager ?? null;
+    this.groundPlane = renderOpts.groundPlane ?? null;
+    this.rearCamera = renderOpts.rearCamera ?? null;
     this.shotCounter = 0;
-    this.setDepth(19);
+    this.z = 0;
+    this.headingAngle = -Math.PI / 2;
     this.setCollideWorldBounds(true);
-    this.castShadow = scene.add
-      .ellipse(x + 14, y + 24, 54, 15, 0x020812, 0.34)
-      .setDepth(18);
     this.body.setSize(42, 22);
     this.body.setOffset((FW - 42) / 2, FH - 26);
+
+    this.proxy = null;
+    this.billboardEntry = null;
+    this.castShadow = null;
+    if (this.billboardRenderer && scene.textures.exists('jack_25d_sheet')) {
+      this.setVisible(false);
+      this.proxy = scene.add.sprite(0, 0, 'jack_25d_sheet', 0).setOrigin(0.5, 0.9);
+      const shadow = scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      const halo = scene.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0xffe8a6)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.billboardEntry = this.billboardRenderer.register({
+        sprite: this.proxy,
+        shadow,
+        halo,
+        getPos: () => ({ x: this.x, y: this.y, z: this.z, sortY: this.y }),
+        baseScale: 1.02,
+        shadowScaleX: 0.98,
+        shadowScaleY: 0.65,
+        shadowAlpha: 0.54,
+        haloScale: 1.28,
+        haloAlpha: 0.24,
+        haloOffsetY: -22,
+        fogFactor: 0.42,
+        isActive: () => this.active && this.visible,
+      });
+      this.proxy.play('jack_25d_rear');
+    } else {
+      this.setDepth(19);
+      this.castShadow = scene.add
+        .ellipse(x + 14, y + 24, 54, 15, 0x020812, 0.34)
+        .setDepth(18);
+    }
 
     // Driving & AI tuning
     this.orbitAngle = 0.8;
@@ -362,48 +398,80 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
       this.fireCannon(target);
     }
 
-    // Snow exhaust trail, subtle 3D tilt & vehicle riding audio while moving
-    this.setDepth(10 + (this.y / 2200) * 28);
-    if (this.castShadow) {
-      this.castShadow.setPosition(this.x + 14, this.y + 24);
-      this.castShadow.setDepth(this.depth - 0.6);
-    }
+    // Snow exhaust trail, subtle 3D tilt, projected headlight cone & vehicle riding audio
     const speed = Math.hypot(this.body.velocity.x, this.body.velocity.y);
+    if (speed > 18) {
+      this.headingAngle = Math.atan2(this.body.velocity.y, this.body.velocity.x);
+    }
     const tiltTarget = Phaser.Math.Clamp((this.body.velocity.y / 380) * 0.08 * (this.flipX ? -1 : 1), -0.09, 0.09);
-    this.setRotation(Phaser.Math.Linear(this.rotation, tiltTarget, 0.18));
+    if (this.proxy) {
+      const relAngle = this.rearCamera ? this.rearCamera.getRelativeAngle(this.headingAngle) : 0;
+      const absRel = Math.abs(relAngle);
+      if (this.fireAnimTimer > 0) {
+        this.proxy.play('jack_25d_fire', true);
+        this.proxy.setFlipX(relAngle < 0);
+      } else if (this.boostActiveMs > 0) {
+        this.proxy.play('jack_25d_boost', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel < 0.85 || speed < 20) {
+        this.proxy.play('jack_25d_rear', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel > 2.28) {
+        this.proxy.play('jack_25d_front', true);
+        this.proxy.setFlipX(false);
+      } else {
+        this.proxy.play('jack_25d_side', true);
+        this.proxy.setFlipX(relAngle < 0);
+      }
+      this.proxy.setRotation(Phaser.Math.Linear(this.proxy.rotation, tiltTarget, 0.15));
+      if (this.billboardEntry) {
+        this.billboardEntry.baseTint = this.isTinted ? this.tintTopLeft : 0xffffff;
+      }
+    } else {
+      this.setDepth(10 + (this.y / 2200) * 28);
+      if (this.castShadow) {
+        this.castShadow.setPosition(this.x + 14, this.y + 24);
+        this.castShadow.setDepth(this.depth - 0.6);
+      }
+      this.setRotation(Phaser.Math.Linear(this.rotation, tiltTarget, 0.18));
+    }
+
+    // Ground-projected golden headlight cone
+    if (this.groundPlane && this.rearCamera) {
+      this.groundPlane.drawGroundCone(
+        this.rearCamera,
+        this.x + Math.cos(this.headingAngle) * 24,
+        this.y + Math.sin(this.headingAngle) * 24,
+        this.headingAngle,
+        150,
+        0.34,
+        0xfff2a8,
+        this.boostActiveMs > 0 ? 0.28 : 0.16
+      );
+    }
+
     audioManager.updateVehicleAudio(speed > 25);
     this.trailTimer -= deltaMs;
     if (speed > 45 && this.trailTimer <= 0) {
-      this.trailTimer = this.boostActiveMs > 0 ? 55 : 140;
-      const puff = this.scene.add
-        .circle(
-          this.x + (this.flipX ? 28 : -28),
-          this.y + 16,
-          this.boostActiveMs > 0 ? 5 : 3.5,
-          this.boostActiveMs > 0 ? 0x6de8ff : 0xdcf4ff,
-          0.62
-        )
-        .setDepth(6);
-      this.scene.tweens.add({
-        targets: puff,
-        alpha: 0,
-        scale: 1.7,
-        duration: 320,
-        onComplete: () => puff.destroy(),
-      });
+      this.trailTimer = this.boostActiveMs > 0 ? 75 : 160;
+      if (this.particleManager) {
+        this.particleManager.spawnSnowPuff(
+          this.x - Math.cos(this.headingAngle) * 24,
+          this.y - Math.sin(this.headingAngle) * 24,
+          6,
+          this.boostActiveMs > 0 ? 0x6de8ff : 0xdcf4ff
+        );
+      }
     }
 
-    // Animation state
-    if (this.fireAnimTimer > 0) {
-      if (this.anims.currentAnim?.key !== 'jack_fire') {
-        this.play('jack_fire', true);
+    if (!this.proxy) {
+      if (this.fireAnimTimer > 0) {
+        if (this.anims.currentAnim?.key !== 'jack_fire') this.play('jack_fire', true);
+      } else if (this.boostActiveMs > 0) {
+        if (this.anims.currentAnim?.key !== 'jack_boost') this.play('jack_boost', true);
+      } else if (this.anims.currentAnim?.key !== 'jack_drive') {
+        this.play('jack_drive', true);
       }
-    } else if (this.boostActiveMs > 0) {
-      if (this.anims.currentAnim?.key !== 'jack_boost') {
-        this.play('jack_boost', true);
-      }
-    } else if (this.anims.currentAnim?.key !== 'jack_drive') {
-      this.play('jack_drive', true);
     }
   }
 
@@ -475,16 +543,24 @@ export class Jack extends Phaser.Physics.Arcade.Sprite {
   }
 
   spawnPoof() {
-    const p = this.scene.add.particles(this.x, this.y, 'snowflake_soft', {
-      speed: { min: 40, max: 130 },
-      lifespan: 420,
-      scale: { start: 0.6, end: 0 },
-      alpha: { start: 0.9, end: 0 },
-      tint: [0xffe49e, 0x76e8ff],
-      emitting: false,
-    });
-    p.setDepth(25);
-    p.explode(12);
-    this.scene.time.delayedCall(460, () => p.destroy());
+    if (this.particleManager) {
+      this.particleManager.spawnLightBurst(this.x, this.y, 0xffe49e, 12, 22);
+    }
+  }
+
+  destroy(fromScene) {
+    if (this.castShadow) {
+      this.castShadow.destroy();
+      this.castShadow = null;
+    }
+    if (this.billboardRenderer && this.billboardEntry) {
+      this.billboardRenderer.unregister(this.billboardEntry);
+      this.billboardEntry = null;
+    }
+    if (this.proxy) {
+      this.proxy.destroy();
+      this.proxy = null;
+    }
+    super.destroy(fromScene);
   }
 }

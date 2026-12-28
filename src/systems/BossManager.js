@@ -83,15 +83,20 @@ export class BossManager {
     this.activeBoss = boss;
     this.combat.registerEnemy(boss);
 
-    // Subtle entrance burst & camera shake
+    // Subtle entrance burst & camera shake/zoom focus
     this.projectiles.spawnImpact(boss.x, boss.y, [boss.accent, 0xffffff], 22);
-    this.scene.cameras.main.shake(300, 0.01);
+    if (this.scene.rearCamera) {
+      this.scene.rearCamera.addShake(0.011, 0.34);
+      this.scene.rearCamera.pulseZoom(0.11, 0.42);
+    } else {
+      this.scene.cameras.main.shake(300, 0.01);
+    }
 
     this.notifyBossHealth(boss);
     if (boss.bossId === 'frozen_sky_dragon') {
       if (this.companions) this.companions.restoreAtCheckpoint();
       if (this.santa) this.santa.giftDeliveryOnly = true;
-      this.showToast('FINAL PHASE: Oggy & Jack fight the Dragon! Santa: Deliver gifts to houses [E]!');
+      this.showToast('FINAL BOSS: Frozen Sky Dragon awakened! Defeat it to save Christmas!');
     } else {
       this.showToast(`${boss.bossName} has awakened!`);
     }
@@ -105,9 +110,15 @@ export class BossManager {
     audioManager.stopBossCombatMusic();
     if (this.santa) this.santa.giftDeliveryOnly = false;
 
-    // Reward checkpoint: restore Santa +1♥ and bring Oggy & Jack back at full 100 HP
+    // Reward checkpoint: restore HP + award boss XP & upgrades to Oggy!
     if (this.santa) this.santa.heal(1);
-    if (this.companions) this.companions.restoreAtCheckpoint();
+    if (this.companions) {
+      this.companions.restoreAtCheckpoint();
+    }
+    if (this.scene.progression) {
+      const xp = this.scene.progression.getRewardForType(boss.bossId);
+      this.scene.progression.awardMonsterDefeat(xp, this.companions?.oggy ?? null, boss.bossId);
+    }
 
     if (this.onBossHealthChange) {
       this.onBossHealthChange(null);
@@ -121,15 +132,16 @@ export class BossManager {
     this.currentIndex += 1;
     if (this.currentIndex >= this.order.length) {
       this.showToast(`${boss.bossName} defeated! Hold [E] at the Star Shrine to restore it!`);
-      // Slow-motion dramatic final boss defeat effect
+      // Slow-motion dramatic final boss defeat effect (cancellable on scene shutdown)
       if (this.scene?.physics?.world && this.scene?.tweens) {
         this.scene.physics.world.timeScale = 2.0;
         this.scene.tweens.timeScale = 0.45;
         this.scene.cameras.main.flash(420, 255, 240, 195, false);
-        window.setTimeout(() => {
+        this._slowMoTimer = this.scene.time.delayedCall(1050, () => {
+          this._slowMoTimer = null;
           if (this.scene?.physics?.world) this.scene.physics.world.timeScale = 1;
           if (this.scene?.tweens) this.scene.tweens.timeScale = 1;
-        }, 1050);
+        });
       }
       if (this.onAllDefeated) {
         this.onAllDefeated();
@@ -167,6 +179,12 @@ export class BossManager {
   }
 
   destroy() {
+    if (this._slowMoTimer) {
+      this._slowMoTimer.remove(false);
+      this._slowMoTimer = null;
+    }
+    if (this.scene?.physics?.world) this.scene.physics.world.timeScale = 1;
+    if (this.scene?.tweens) this.scene.tweens.timeScale = 1;
     if (this.activeBoss) {
       this.activeBoss.destroy();
       this.activeBoss = null;

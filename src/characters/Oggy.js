@@ -198,7 +198,7 @@ export function ensureOggyTextures(scene) {
  * and unleashes a periodic Snowstorm Ability.
  */
 export class Oggy extends Phaser.Physics.Arcade.Sprite {
-  constructor(scene, x, y, manager, projectileGroup, projectileManager = null) {
+  constructor(scene, x, y, manager, projectileGroup, projectileManager = null, renderOpts = {}) {
     ensureOggyTextures(scene);
     super(scene, x, y, OGGY_KEY, 0);
 
@@ -208,20 +208,55 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.manager = manager;
     this.projectiles = projectileGroup;
     this.projectileManager = projectileManager;
-    this.setDepth(19);
+    this.billboardRenderer = renderOpts.billboardRenderer ?? null;
+    this.particleManager = renderOpts.particleManager ?? null;
+    this.rearCamera = renderOpts.rearCamera ?? null;
+    this.z = 0;
+    this.headingAngle = -Math.PI / 2; // smooth movement direction for camera tracking
     this.setCollideWorldBounds(true);
-    this.castShadow = scene.add
-      .ellipse(x + 10, y + 24, 28, 10, 0x020812, 0.32)
-      .setDepth(18);
     this.body.setSize(24, 16);
     this.body.setOffset((FW - 24) / 2, FH - 20);
 
-    // Follow & AI tuning (tuned to avoid jitter and never block Santa)
-    this.followOffsetX = -76;
-    this.followOffsetY = 24;
-    this.maxSpeed = 238;
-    this.stopDistance = 24;
-    this.maxCatchupDistance = 430;
+    this.proxy = null;
+    this.billboardEntry = null;
+    this.castShadow = null;
+    if (this.billboardRenderer && scene.textures.exists('oggy_25d_sheet')) {
+      this.setVisible(false);
+      this.proxy = scene.add.sprite(0, 0, 'oggy_25d_sheet', 0).setOrigin(0.5, 0.92);
+      const shadow = scene.add.image(0, 0, 'fx_shadow_oval').setOrigin(0.5);
+      const halo = scene.add
+        .image(0, 0, 'fx_glow_halo')
+        .setTint(0x76e1ff)
+        .setBlendMode(Phaser.BlendModes.ADD);
+      this.billboardEntry = this.billboardRenderer.register({
+        sprite: this.proxy,
+        shadow,
+        halo,
+        getPos: () => ({ x: this.x, y: this.y, z: this.z, sortY: this.y }),
+        baseScale: 1.12,
+        shadowScaleX: 0.64,
+        shadowScaleY: 0.52,
+        shadowAlpha: 0.5,
+        haloScale: 1.15,
+        haloAlpha: 0.24,
+        haloOffsetY: -30,
+        fogFactor: 0.22,
+        isActive: () => this.active && this.visible,
+      });
+      this.proxy.play('oggy_25d_rear');
+    } else {
+      this.setDepth(19);
+      this.castShadow = scene.add
+        .ellipse(x + 10, y + 24, 28, 10, 0x020812, 0.32)
+        .setDepth(18);
+    }
+
+    // Follow & AI tuning (smooth steering, zero sudden teleports/jumps!)
+    this.followOffsetX = 0;
+    this.followOffsetY = 66;
+    this.maxSpeed = 248;
+    this.stopDistance = 26;
+    this.maxCatchupDistance = 460;
     this.detectRange = 390;
     this.attackCooldownMs = 920;
     this.attackTimer = 400;
@@ -230,6 +265,16 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.stormTimer = 2600;
     this.stuckTimer = 0;
     this.lastPos = { x, y };
+
+    // 6-Level Power Evolution state
+    this.powerLevel = 1;
+    this.bonusDamage = 0;
+    this.iceShieldEnabled = false;
+    this.iceShieldMs = 0;
+    this.frostWaveRadius = 138;
+    this.extraBolts = 0;
+    this.frozenExplosionEnabled = false;
+    this.ultimateUnlocked = false;
 
     this.play('oggy_idle');
   }
@@ -249,6 +294,9 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.attackTimer = Math.max(0, this.attackTimer - deltaMs);
     this.stormTimer = Math.max(0, this.stormTimer - deltaMs);
     this.attackAnimTimer = Math.max(0, this.attackAnimTimer - deltaMs);
+    if (this.iceShieldMs > 0) {
+      this.iceShieldMs = Math.max(0, this.iceShieldMs - deltaMs);
+    }
 
     // 1. In final Dragon phase, Oggy locks onto the Dragon while Santa delivers gifts
     const finalDragon = santa.giftDeliveryOnly
@@ -260,12 +308,8 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     const goalY = finalDragon ? finalDragon.y + 42 : santa.y + this.followOffsetY;
     const distToAnchor = Phaser.Math.Distance.Between(this.x, this.y, anchor.x, anchor.y);
 
-    // Catch-up blink only when following Santa (never pull Oggy away from final Dragon)
-    if (!finalDragon && distToAnchor > this.maxCatchupDistance) {
-      this.setPosition(goalX, goalY);
-      this.setVelocity(0, 0);
-      this.spawnPoof();
-    }
+    // Smoothly sprint back when far away instead of teleporting (prevents sudden camera jumps!)
+    const isCatchingUp = !finalDragon && distToAnchor > this.maxCatchupDistance;
 
     const dx = goalX - this.x;
     const dy = goalY - this.y;
@@ -275,7 +319,7 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     let desiredVy = 0;
 
     if (distGoal > this.stopDistance) {
-      const speedFactor = Phaser.Math.Clamp(distGoal / 85, 0.45, 1.12);
+      const speedFactor = isCatchingUp ? 1.55 : Phaser.Math.Clamp(distGoal / 85, 0.45, 1.12);
       desiredVx = (dx / distGoal) * this.maxSpeed * speedFactor;
       desiredVy = (dy / distGoal) * this.maxSpeed * speedFactor;
 
@@ -294,14 +338,15 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
       desiredVy += steer.y;
     }
 
-    // Unstuck safety nudge if trying to move but blocked for >1s
+    // Smooth lateral slide if blocked (no sudden teleport jump!)
     const moved = Phaser.Math.Distance.Between(this.x, this.y, this.lastPos.x, this.lastPos.y);
     if (distGoal > 90 && moved < 2.2) {
       this.stuckTimer += deltaMs;
-      if (this.stuckTimer > 1100) {
-        this.stuckTimer = 0;
-        this.setPosition(goalX, goalY);
-        this.spawnPoof();
+      if (this.stuckTimer > 450) {
+        const perpX = -dy / (distGoal || 1);
+        const perpY = dx / (distGoal || 1);
+        desiredVx += perpX * this.maxSpeed * 0.85;
+        desiredVy += perpY * this.maxSpeed * 0.85;
       }
     } else {
       this.stuckTimer = 0;
@@ -309,12 +354,17 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     this.lastPos.x = this.x;
     this.lastPos.y = this.y;
 
-    // Velocity smoothing (zero jitter)
-    const smooth = Math.min(1, dt * 8);
+    // Extra-smooth velocity interpolation (zero jitter for rear-follow camera!)
+    const smooth = Math.min(1, dt * 6.5);
     this.setVelocity(
       Phaser.Math.Linear(this.body.velocity.x, desiredVx, smooth),
       Phaser.Math.Linear(this.body.velocity.y, desiredVy, smooth)
     );
+
+    const speed = Math.hypot(this.body.velocity.x, this.body.velocity.y);
+    if (speed > 28) {
+      this.headingAngle = Math.atan2(this.body.velocity.y, this.body.velocity.x);
+    }
 
     // 2. Detect nearest active enemy & auto-attack
     const target = this.findNearestEnemy(enemies);
@@ -331,20 +381,42 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
       this.setFlipX(this.body.velocity.x < 0);
     }
 
-    // 3. Animation state & subtle 3D lean into movement
-    const speed = Math.hypot(this.body.velocity.x, this.body.velocity.y);
-    const leanTarget = Phaser.Math.Clamp((this.body.velocity.x / 260) * 0.08, -0.08, 0.08);
-    this.setRotation(Phaser.Math.Linear(this.rotation, leanTarget, 0.16));
-    if (this.attackAnimTimer > 0) {
-      if (this.anims.currentAnim?.key !== 'oggy_attack') {
-        this.play('oggy_attack', true);
+    // 3. Consistent camera-relative 2.5D view selection (rear-follow keeps Oggy visually cohesive!)
+    const leanTarget = Phaser.Math.Clamp((this.body.velocity.x / 320) * 0.055, -0.055, 0.055);
+    if (this.proxy) {
+      const relAngle = this.rearCamera ? this.rearCamera.getRelativeAngle(this.headingAngle) : 0;
+      const absRel = Math.abs(relAngle);
+
+      if (this.attackAnimTimer > 0) {
+        this.proxy.play('oggy_25d_attack', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel < 0.92 || speed < 22) {
+        // Default rear silhouette facing away from trailing camera (consistent look!)
+        this.proxy.play('oggy_25d_rear', true);
+        this.proxy.setFlipX(false);
+      } else if (absRel > 2.28) {
+        this.proxy.play('oggy_25d_front', true);
+        this.proxy.setFlipX(false);
+      } else {
+        this.proxy.play('oggy_25d_side', true);
+        this.proxy.setFlipX(relAngle < 0);
       }
-    } else if (speed > 20) {
-      if (this.anims.currentAnim?.key !== 'oggy_walk') {
-        this.play('oggy_walk', true);
+      // Subtle consistent banking lean (no squash/pop flicker!)
+      this.proxy.setRotation(Phaser.Math.Linear(this.proxy.rotation, leanTarget, 0.14));
+      if (this.billboardEntry) {
+        this.billboardEntry.baseTint = this.isTinted ? this.tintTopLeft : 0xffffff;
+        this.billboardEntry.baseScaleX = 1.12;
+        this.billboardEntry.baseScaleY = 1.12;
       }
-    } else if (this.anims.currentAnim?.key !== 'oggy_idle') {
-      this.play('oggy_idle', true);
+    } else {
+      this.setRotation(Phaser.Math.Linear(this.rotation, leanTarget, 0.16));
+      if (this.attackAnimTimer > 0) {
+        if (this.anims.currentAnim?.key !== 'oggy_attack') this.play('oggy_attack', true);
+      } else if (speed > 20) {
+        if (this.anims.currentAnim?.key !== 'oggy_walk') this.play('oggy_walk', true);
+      } else if (this.anims.currentAnim?.key !== 'oggy_idle') {
+        this.play('oggy_idle', true);
+      }
     }
   }
 
@@ -352,8 +424,10 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
     let ax = 0;
     let ay = 0;
     const feelRadius = 62;
-    obstacles.children.iterate((obj) => {
-      if (!obj || !obj.body) return;
+    const list = obstacles.getChildren();
+    for (let i = 0; i < list.length; i += 1) {
+      const obj = list[i];
+      if (!obj || !obj.body) continue;
       const ox = obj.body.center.x;
       const oy = obj.body.center.y;
       const d = Phaser.Math.Distance.Between(this.x, this.y, ox, oy);
@@ -362,7 +436,7 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
         ax += ((this.x - ox) / d) * strength;
         ay += ((this.y - oy) / d) * strength;
       }
-    });
+    }
     return { x: ax, y: ay };
   }
 
@@ -386,10 +460,11 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
 
     const angle = Phaser.Math.Angle.Between(this.x, this.y, target.x, target.y);
 
-    // Magical Snow Flyer Gun: rapid 3-shot magical snow burst
+    // Level 1: Snow Blast (scales with bonusDamage & Level 4+ extraBolts!)
+    const shotCount = 3 + (this.extraBolts ? 1 : 0);
     if (this.projectileManager) {
-      for (let i = 0; i < 3; i += 1) {
-        this.scene.time.delayedCall(i * 95, () => {
+      for (let i = 0; i < shotCount; i += 1) {
+        this.scene.time.delayedCall(i * 85, () => {
           if (!this.active || !this.manager.available) return;
           const aim = target.active && !target.isDead
             ? Phaser.Math.Angle.Between(this.x, this.y, target.x, target.y)
@@ -398,7 +473,8 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
             'oggy_flyer_shot',
             this.x + Math.cos(aim) * 20,
             this.y + Math.sin(aim) * 20,
-            aim
+            aim + (this.extraBolts && i > 0 ? (i % 2 === 0 ? 0.14 : -0.14) : 0),
+            { damage: 8 + (this.bonusDamage ?? 0) }
           );
         });
       }
@@ -419,33 +495,50 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
       }
     }
 
-    this.scene.tweens.add({
-      targets: this,
-      scaleX: 1.12,
-      scaleY: 0.9,
-      duration: 85,
-      yoyo: true,
-    });
+    // Gentle attack feedback without jarring body scale pop
+    if (!this.proxy) {
+      this.scene.tweens.add({
+        targets: this,
+        scaleX: 1.08,
+        scaleY: 0.94,
+        duration: 85,
+        yoyo: true,
+      });
+    }
   }
 
   castSnowstorm() {
     this.stormTimer = this.stormCooldownMs;
     this.attackAnimTimer = 360;
 
-    // Swirling snowstorm ring + 6 radial icy bolts
-    const ring = this.scene.add.circle(this.x, this.y, 18, 0x76e1ff, 0.14).setDepth(18);
-    ring.setStrokeStyle(3.5, 0xd8f8ff, 0.9);
-    this.scene.tweens.add({
-      targets: ring,
-      radius: 118,
-      alpha: 0,
-      duration: 520,
-      ease: 'Cubic.easeOut',
-      onComplete: () => ring.destroy(),
-    });
+    // Level 2+ refreshes temporary Ice Shield when casting storm
+    if (this.iceShieldEnabled) {
+      this.iceShieldMs = Math.max(this.iceShieldMs, 4200);
+    }
+
+    const waveR = this.frostWaveRadius ?? 138;
+    const waveColor = this.ultimateUnlocked ? 0xfff3c4 : this.frozenExplosionEnabled ? 0x52b8ff : 0x76e1ff;
+    if (this.particleManager) {
+      this.particleManager.spawnGroundWave(this.x, this.y, waveR, waveColor, 500);
+      this.particleManager.spawnLightBurst(this.x, this.y, waveColor, this.ultimateUnlocked ? 24 : 12, 26);
+    }
+
+    // Level 5+ Frozen Explosion deals AoE damage directly around Oggy
+    if (this.frozenExplosionEnabled && this.scene?.combat) {
+      const dmg = this.ultimateUnlocked ? 48 : 28;
+      this.scene.combat.getActiveEnemies().forEach((e) => {
+        if (!e || e.isDead) return;
+        if (Phaser.Math.Distance.Between(this.x, this.y, e.x, e.y) <= waveR) {
+          if (typeof e.takeDamage === 'function') e.takeDamage(dmg);
+        }
+      });
+    }
 
     if (this.projectileManager) {
-      this.projectileManager.fireRadial('oggy_snowstorm', this.x, this.y, 8, 0);
+      const bolts = this.ultimateUnlocked ? 12 : 8 + (this.extraBolts ?? 0);
+      this.projectileManager.fireRadial('oggy_snowstorm', this.x, this.y, bolts, 0, {
+        damage: 12 + (this.bonusDamage ?? 0),
+      });
       return;
     }
 
@@ -487,20 +580,30 @@ export class Oggy extends Phaser.Physics.Arcade.Sprite {
   }
 
   takeSharedDamage(amount, sourceX, sourceY) {
-    return this.manager.damage(amount, sourceX, sourceY);
+    // Level 2+ Ice Shield absorbs 50% of incoming damage while active!
+    const reduced = this.iceShieldMs > 0 ? Math.max(1, Math.round(amount * 0.5)) : amount;
+    return this.manager.damage(reduced, sourceX, sourceY);
   }
 
   spawnPoof() {
-    const p = this.scene.add.particles(this.x, this.y, 'snowflake_soft', {
-      speed: { min: 30, max: 110 },
-      lifespan: 380,
-      scale: { start: 0.55, end: 0 },
-      alpha: { start: 0.9, end: 0 },
-      tint: [0x99e9ff, 0xffffff],
-      emitting: false,
-    });
-    p.setDepth(25);
-    p.explode(10);
-    this.scene.time.delayedCall(420, () => p.destroy());
+    if (this.particleManager) {
+      this.particleManager.spawnLightBurst(this.x, this.y, 0x99e9ff, 10, 22);
+    }
+  }
+
+  destroy(fromScene) {
+    if (this.castShadow) {
+      this.castShadow.destroy();
+      this.castShadow = null;
+    }
+    if (this.billboardRenderer && this.billboardEntry) {
+      this.billboardRenderer.unregister(this.billboardEntry);
+      this.billboardEntry = null;
+    }
+    if (this.proxy) {
+      this.proxy.destroy();
+      this.proxy = null;
+    }
+    super.destroy(fromScene);
   }
 }

@@ -30,6 +30,7 @@ export class RestorationManager {
     this.arenaDurationMs = 2200;
     this.centralDurationMs = 2800;
     this.sparkTimer = 0;
+    this._ringDirty = false;
   }
 
   findNearbyStar() {
@@ -94,7 +95,10 @@ export class RestorationManager {
   }
 
   update(time, deltaMs) {
-    this.progressGfx.clear();
+    if (this._ringDirty) {
+      this.progressGfx.clear();
+      this._ringDirty = false;
+    }
     const nearby = this.findNearbyStar();
 
     if (!nearby) {
@@ -126,7 +130,7 @@ export class RestorationManager {
       this.sparkTimer -= deltaMs;
       if (this.sparkTimer <= 0 && this.particles) {
         this.sparkTimer = 150;
-        this.particles.spawnLightBurst(nearby.x, nearby.y, 0xfff3c4, 4);
+        this.particles.spawnLightBurst(nearby.x, nearby.y, 0xfff3c4, 4, nearby.kind === 'central' ? 190 : 88);
       }
 
       if (this.progress >= 1) {
@@ -141,22 +145,27 @@ export class RestorationManager {
   }
 
   drawProgressRing(x, y, ratio, isCentral = false) {
-    const r = isCentral ? 64 : 48;
+    let sx = x;
+    let sy = y;
+    let r = isCentral ? 64 : 48;
+    if (this.scene.rearCamera) {
+      const z = isCentral ? 235 : 96;
+      const p = this.scene.rearCamera.worldToScreen(x, y, z);
+      if (!p.visible) return;
+      sx = p.sx;
+      sy = p.sy;
+      r = Math.max(28, r * p.scale);
+    }
+
+    this._ringDirty = true;
     // Soft dark backing ring
     this.progressGfx.lineStyle(9, 0x051428, 0.72);
-    this.progressGfx.strokeCircle(x, y, r);
+    this.progressGfx.strokeCircle(sx, sy, r);
 
     // Filling golden radial progress arc
     this.progressGfx.lineStyle(6, isCentral ? 0xfff3c4 : 0xf5c451, 0.98);
     this.progressGfx.beginPath();
-    this.progressGfx.arc(
-      x,
-      y,
-      r,
-      -Math.PI / 2,
-      -Math.PI / 2 + Math.PI * 2 * ratio,
-      false
-    );
+    this.progressGfx.arc(sx, sy, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio, false);
     this.progressGfx.strokePath();
   }
 
@@ -164,6 +173,7 @@ export class RestorationManager {
     this.progress = 0;
     this.activeTarget = null;
     this.progressGfx.clear();
+    this._ringDirty = false;
 
     if (target.kind === 'arena') {
       if (!this.objectives.markStarRestored(target.id)) return;
@@ -174,7 +184,11 @@ export class RestorationManager {
       this.world.setRestorationLevel(ratio * 0.78);
 
       if (this.particles) {
-        this.particles.spawnLightBurst(target.x, target.y, 0xfff3c4, 34);
+        this.particles.spawnGroundWave(target.x, target.y + 18, 360, 0xfff3c4, 900, false, 8);
+        this.particles.spawnLightBurst(target.x, target.y, 0xfff3c4, 18, 86);
+      }
+      if (this.scene.rearCamera) {
+        this.scene.rearCamera.pulseZoom(0.12, 0.4);
       }
       this.scene.cameras.main.flash(360, 255, 232, 165, false);
       this.playRestoreChime(false);
@@ -193,12 +207,14 @@ export class RestorationManager {
       this.world.setRestorationLevel(1);
 
       if (this.particles) {
-        this.particles.spawnLightBurst(target.x, target.y, 0xfff3c4, 65);
-        this.particles.spawnLightBurst(target.x - 60, target.y + 40, 0xf5c451, 30);
-        this.particles.spawnLightBurst(target.x + 60, target.y + 40, 0x99f5ff, 30);
+        this.particles.spawnGroundWave(target.x, target.y + 162, 680, 0xfff3c4, 1400, false, 12);
+        this.particles.spawnLightBurst(target.x, target.y, 0xfff3c4, 24, 180);
+      }
+      if (this.scene.rearCamera) {
+        this.scene.rearCamera.addShake(0.008, 0.35);
+        this.scene.rearCamera.pulseZoom(-0.1, 0.7);
       }
       this.scene.cameras.main.flash(650, 255, 240, 190, false);
-      this.scene.cameras.main.shake(260, 0.005);
       this.playRestoreChime(true);
 
       this.showToast('THE CHRISTMAS STAR SHINES AGAIN! The entire universe is restored!');
@@ -215,7 +231,10 @@ export class RestorationManager {
   cancelRestoration() {
     this.progress = 0;
     this.activeTarget = null;
-    this.progressGfx.clear();
+    if (this._ringDirty) {
+      this.progressGfx.clear();
+      this._ringDirty = false;
+    }
   }
 
   playRestoreChime(grand = false) {

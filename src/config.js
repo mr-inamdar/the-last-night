@@ -46,6 +46,63 @@ export const SCENE_KEYS = {
   MONSTER_VICTORY: 'MonsterVictoryScene',
 };
 
+/**
+ * Reusable third-person rear-follow 2.5D perspective camera configuration.
+ * Positioned behind the active target (default: Oggy), smoothly rotating yaw
+ * to look forward in the direction the target is moving — zero full-3D engine,
+ * zero harsh camera shake or sudden jumps.
+ */
+export const CAMERA_25D = {
+  followTarget: 'oggy', // 'oggy' | 'santa'
+  focalLength: 600,
+  followDist: 390, // sits cleanly behind Oggy so Oggy stays in lower-middle screen
+  camHeight: 215, // slightly lower eye height for stronger horizon/distance feel
+  pitch: 0.285, // radians downward; horizon sits near y=184px on 1280x720
+  targetScreenLead: 40, // gentle look-ahead along heading so environment extends forward
+  followLerp: 5.8, // silky-smooth position interpolation
+  maxPanSpeed: 980, // hard cap preventing sudden camera teleport/jumps
+  yawFollowEnabled: true,
+  yawLerp: 3.4, // gentle rotational interpolation behind movement direction
+  maxYawRate: 2.0, // rad/s hard cap preventing whipping turns
+  yawDeadzoneSpeed: 38, // ignores tiny velocity jitter so camera never wobbles while idle
+  velSmoothLerp: 5.5, // smooths heading input before driving camera yaw
+  moveZoomOut: 0.08, // subtle movement-based pull-back when speeding forward
+  turnBankSway: 16, // subtle lateral banking sway when turning left/right
+  moveBobAmp: 2.5, // tiny silky vertical stride breathing while moving (no shake!)
+  enableShake: false, // requirement: prevent camera shaking and sudden jumps
+  nearClip: 44,
+  farClip: 2550,
+  fogStart: 560,
+  fogEnd: 1850,
+  fogColorFrozen: 0x0b2240,
+  fogColorRestored: 0x1b3458,
+  lightmapScale: 0.5,
+  groundMapW: 1024,
+  groundMapH: 744,
+};
+
+/**
+ * Configurable 2.5D cinematic visual rendering pipeline settings.
+ * Toggle or tune any effect without touching camera, movement, or combat systems.
+ */
+export const VISUAL_FX = {
+  pbrMaterials: true,
+  planarReflections: true,
+  wetRoadSheen: 0.34,
+  iceReflectivity: 0.42,
+  volumetricFog: true,
+  fogDensity: 0.92,
+  lampLightRays: true,
+  lampRayIntensity: 0.22,
+  colorGrading: true,
+  exposure: 1.06,
+  contrast: 1.08,
+  saturation: 1.06,
+  coolShadowStrength: 0.16,
+  warmHighlightStrength: 0.14,
+  moonlightDir: { x: -0.55, y: -0.83 },
+};
+
 export const COLORS = {
   bgDeep: '#040d1d',
   bgMid: '#0a1f3d',
@@ -93,8 +150,8 @@ export function createGameConfig(scenes) {
     height: GAME_HEIGHT,
     backgroundColor: COLORS.bgDeep,
     scale: {
-      mode: Phaser.Scale.EXPAND,
-      autoCenter: Phaser.Scale.CENTER_BOTH,
+      mode: Phaser.Scale.FIT,
+      autoCenter: Phaser.Scale.NO_CENTER,
       width: GAME_WIDTH,
       height: GAME_HEIGHT,
     },

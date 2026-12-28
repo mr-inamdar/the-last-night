@@ -116,20 +116,15 @@ export class MonsterVictoryScene extends Phaser.Scene {
       .setAngle(-76)
       .setTint(0x9fb8d4);
 
-    // Oggy & Jack retreating in defeat
+    // Oggy retreating in defeat
     const oggy = this.add
       .sprite(GAME_WIDTH / 2 - 220, 514, 'oggy_companion_sheet', 0)
       .setScale(1.6)
       .setFlipX(true)
       .setTint(0x8aa8c7);
-    const jack = this.add
-      .sprite(GAME_WIDTH / 2 - 310, 520, 'jack_vehicle_sheet', 0)
-      .setScale(1.5)
-      .setFlipX(true)
-      .setTint(0x8aa8c7);
 
     this.tweens.add({
-      targets: [oggy, jack],
+      targets: [oggy],
       x: '-=260',
       alpha: 0,
       duration: 2100,

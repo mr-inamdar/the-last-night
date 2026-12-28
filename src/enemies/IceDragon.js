@@ -29,6 +29,8 @@ export class IceDragon extends Boss {
       specialCooldownMs: 11500,
       accent: 0x52b8ff,
       bodyRadius: 56,
+      baseZ: 44,
+      worldScale: 1.28,
     });
 
     this.hoverPhase = 0;
@@ -37,8 +39,9 @@ export class IceDragon extends Boss {
   }
 
   onChase(time, deltaMs, santa) {
-    // Graceful swooping figure-8 aerial drift above the arena
+    // Graceful swooping figure-8 aerial drift above the arena in 3D space
     this.hoverPhase += (deltaMs / 1000) * 1.45;
+    this.z = 44 + Math.sin(this.hoverPhase * 2) * 14;
     const goalX = this.arena.x + Math.sin(this.hoverPhase) * 135;
     const goalY = this.arena.y + Math.sin(this.hoverPhase * 2) * 58;
     const angle = Phaser.Math.Angle.Between(this.x, this.y, goalX, goalY);
@@ -173,20 +176,12 @@ export class IceDragon extends Boss {
 
     this.scene.tweens.add({
       targets: this,
-      scale: 1.24,
-      alpha: 0.62,
-      y: this.y - 48,
-      duration: 450,
+      z: 138,
+      duration: 480,
       ease: 'Sine.easeOut',
     });
-
-    if (this.shadow) {
-      this.scene.tweens.add({
-        targets: this.shadow,
-        scale: 1.45,
-        alpha: 0.25,
-        duration: 450,
-      });
+    if (this.billboardEntry) {
+      this.billboardEntry.baseAlpha = 0.72;
     }
 
     if (this.manager) {
@@ -201,18 +196,12 @@ export class IceDragon extends Boss {
     this.statusLabel = '';
     this.scene.tweens.add({
       targets: this,
-      scale: 1,
-      alpha: 1,
-      duration: 420,
+      z: 44,
+      duration: 440,
       ease: 'Sine.easeIn',
     });
-    if (this.shadow) {
-      this.scene.tweens.add({
-        targets: this.shadow,
-        scale: 1,
-        alpha: 0.45,
-        duration: 420,
-      });
+    if (this.billboardEntry) {
+      this.billboardEntry.baseAlpha = 1;
     }
     if (this.manager) {
       this.manager.notifyBossHealth(this);
